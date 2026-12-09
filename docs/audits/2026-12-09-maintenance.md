@@ -37,6 +37,19 @@ The update incorporates the version changes proposed in Dependabot PRs
 #56, #57, #62 and #63. It advances Hono one patch beyond #60. PR and issue
 disposition belongs to the reviewed merge.
 
+## Container package assessment
+
+The first linux/amd64 Bun 1.4.5 candidate had 27 installed Alpine 3.24
+packages. Comparing APK origin/version against the official main and community
+security databases identified 14 distinct CVEs with available fixes in
+BusyBox, OpenSSL and zlib. Installing curl alone left those packages at the
+base image versions. Runtime builds now upgrade inherited APKs, and manual
+publication always pulls the base and builds without layer cache. This check
+covers advisories with Alpine package fixes. It does not assess the Bun binary
+or establish whether a particular CVE is reachable through up-vector.
+[Alpine main secdb](https://secdb.alpinelinux.org/v3.24/main.json) ·
+[Alpine community secdb](https://secdb.alpinelinux.org/v3.24/community.json).
+
 ## Application and operational fixes
 
 - `/info` previously omitted a namespace named `__proto__` and could report

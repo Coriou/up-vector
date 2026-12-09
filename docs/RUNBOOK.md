@@ -189,7 +189,7 @@ not claim the image has already been published.
 To reproduce the local artifact check on an amd64 Docker host at the target SHA:
 
 ```sh
-docker build --platform linux/amd64 -t up-vector:release-check .
+docker build --pull --no-cache --platform linux/amd64 -t up-vector:release-check .
 ./scripts/docker-smoke.sh up-vector:release-check 7.4.0-v8
 ```
 

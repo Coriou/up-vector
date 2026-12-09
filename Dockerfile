@@ -15,8 +15,8 @@ FROM oven/bun:1.4.5-alpine
 
 WORKDIR /app
 
-# curl is only used by the HEALTHCHECK below.
-RUN apk add --no-cache curl
+# Refresh inherited Alpine packages on release builds. curl serves the healthcheck.
+RUN apk --no-cache upgrade && apk add --no-cache curl
 
 # Copy artifacts as the non-root `bun` user (uid 1000) that ships with the
 # upstream image. Running as root would let a process escape into the rest of
