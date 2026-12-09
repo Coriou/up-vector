@@ -7,16 +7,17 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   compat-latest:
     name: Test against @upstash/vector@latest
     runs-on: ubuntu-latest
+    outputs:
+      sdk-version: ${{ steps.sdk.outputs.version }}
     services:
       redis:
-        # Pinned baseline; redis-stack@latest is exercised weekly by the
-        # canary-redis job in maintenance.yml. Bump after that goes green.
+        # Preserve the Redis Stack 7.4 baseline. Maintenance also runs the
+        # suites against the maintained Redis 8.2 line every week.
         image: redis/redis-stack-server:7.4.0-v8
         ports:
           - 6379:6379
@@ -36,13 +37,15 @@ jobs:
       UPVECTOR_EMBEDDING_MODEL: fake-embedding
       UPVECTOR_EMBEDDING_DIMENSION: 8
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          bun-version: 1.4.4
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
 
       - name: Cache Bun dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -85,12 +88,20 @@ jobs:
         if: failure()
         run: cat up-vector.log || true
 
+  report-failure:
+    if: failure()
+    needs: compat-latest
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
       - name: Create issue on failure
-        if: failure()
         env:
+          GH_REPO: ${{ github.repository }}
+          SDK_VERSION: ${{ needs.compat-latest.outputs.sdk-version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="${{ steps.sdk.outputs.version }}"
+          VERSION="${SDK_VERSION:-unknown}"
           TITLE="SDK Compat: @upstash/vector@${VERSION} test failures"
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
@@ -101,8 +112,8 @@ jobs:
 
           # Skip if an open issue with this exact title already exists (filter by
           # label, exact-match the title — more reliable than free-text search).
-          EXISTING=$(gh issue list --state open --label sdk-compat --json number,title \
-            --jq ".[] | select(.title == \"$TITLE\") | .number" | head -1)
+          EXISTING=$(gh issue list --state open --label sdk-compat --json number,title |
+            jq -r --arg title "$TITLE" 'map(select(.title == $title))[0].number // empty')
           if [ -n "$EXISTING" ]; then
             echo "Issue #$EXISTING already open for this version, skipping"
             exit 0

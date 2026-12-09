@@ -3,24 +3,27 @@ set -euo pipefail
 
 IMAGE="${1:-up-vector:smoke}"
 REDIS_TAG="${2:-7.4.0-v8}"
-SMOKE_NAME="up-vector-smoke-$$"
+NETWORK_ID=""
+REDIS_ID=""
+APP_ID=""
 cleanup() {
-	docker rm -f "${SMOKE_NAME}-app" "${SMOKE_NAME}-redis" >/dev/null 2>&1 || true
-	docker network rm "$SMOKE_NAME" >/dev/null 2>&1 || true
+	if [[ -n "$APP_ID" ]]; then docker rm -fv "$APP_ID" >/dev/null || true; fi
+	if [[ -n "$REDIS_ID" ]]; then docker rm -fv "$REDIS_ID" >/dev/null || true; fi
+	if [[ -n "$NETWORK_ID" ]]; then docker network rm "$NETWORK_ID" >/dev/null || true; fi
 }
 trap cleanup EXIT
 
-docker network create "$SMOKE_NAME" >/dev/null
-docker run -d --name "${SMOKE_NAME}-redis" --network "$SMOKE_NAME" \
-	"redis/redis-stack-server:${REDIS_TAG}" >/dev/null
-docker run -d --name "${SMOKE_NAME}-app" --network "$SMOKE_NAME" \
+NETWORK_ID=$(docker network create "up-vector-smoke-$$-${RANDOM}")
+REDIS_ID=$(docker run -d --network "$NETWORK_ID" --network-alias redis \
+	"redis/redis-stack-server:${REDIS_TAG}")
+APP_ID=$(docker run -d --network "$NETWORK_ID" \
 	-e UPVECTOR_TOKEN=smoke-token \
-	-e "UPVECTOR_REDIS_URL=redis://${SMOKE_NAME}-redis:6379" \
-	"$IMAGE" >/dev/null
+	-e UPVECTOR_REDIS_URL=redis://redis:6379 \
+	"$IMAGE")
 
 # Exercise the final image with its own runtime. No host ports, production data,
 # external SDK credentials, or additional floating curl image are needed.
-docker exec "${SMOKE_NAME}-app" bun -e '
+docker exec "$APP_ID" bun -e '
 const base = "http://localhost:8080"
 const headers = { Authorization: "Bearer smoke-token", "Content-Type": "application/json" }
 const pause = () => new Promise(resolve => setTimeout(resolve, 100))
@@ -48,7 +51,9 @@ for (let i = 0; i < 100; i++) {
   if (hit) break
   await pause()
 }
-if (hit?.id !== "smoke-1" || hit.metadata?.source !== "smoke" || hit.vector?.length !== 8 || Math.abs(hit.score - 1) > 0.0001) {
+if (hit?.id !== "smoke-1" || hit.metadata?.source !== "smoke" || !Array.isArray(hit.vector) ||
+    hit.vector.length !== vector.length || !hit.vector.every((v, i) => Number.isFinite(v) && Math.abs(v - vector[i]) < 1e-6) ||
+    !Number.isFinite(hit.score) || Math.abs(hit.score - 1) > 0.0001) {
   throw new Error(`Artifact query roundtrip failed: ${JSON.stringify(hit)}`)
 }
 console.log(`Docker artifact smoke passed; Bun ${Bun.version}`)

@@ -22,7 +22,7 @@ const fakeRedis = {
 	scan: (cursor: string) => scanImpl(cursor),
 	// FT.DROPINDEX during reset: missing-index wording so dropIndex swallows it
 	// and the SCAN cap is what surfaces.
-	send: async () => {
+	send: async (_command: string, _args: string[]): Promise<unknown> => {
 		throw new Error("Unknown index name")
 	},
 	sadd: async () => 1,
@@ -48,12 +48,14 @@ const [
 	{ collectScanKeys, rangeRoutes },
 	{ resetRoutes },
 	{ randomRoutes },
+	{ infoRoutes },
 ] = await Promise.all([
 	import("../../src/routes/delete"),
 	import("../../src/routes/fetch"),
 	import("../../src/routes/range"),
 	import("../../src/routes/reset"),
 	import("../../src/routes/random"),
+	import("../../src/routes/info"),
 ])
 
 // Bun's RedisClient can't be constructed in tests; the stub implements the
@@ -84,6 +86,52 @@ interface Envelope {
 		vectors?: Array<{ id: string }>
 	}
 }
+
+describe("index info", () => {
+	test("returns an error when Redis denies FT.INFO", async () => {
+		const originalSend = fakeRedis.send
+		fakeRedis.send = async () => {
+			throw new Error("NOPERM this user has no permissions to run FT.INFO")
+		}
+		try {
+			const response = await appWith(infoRoutes).request("/info")
+			expect(response.status).toBe(500)
+			expect(await response.json()).toEqual({ error: "Internal Server Error", status: 500 })
+		} finally {
+			fakeRedis.send = originalSend
+		}
+	})
+
+	test("counts all namespaces in bounded batches including those without an index", async () => {
+		const originalSend = fakeRedis.send
+		const originalMembers = fakeRedis.smembers
+		const names = Array.from({ length: 70 }, (_, i) => `counted-${i}`)
+		fakeRedis.smembers = async () => names
+		let pending = 0
+		let peak = 0
+		fakeRedis.send = async (_command, [index]) => {
+			if (index === "idx:") throw new Error("Unknown Index name")
+			peak = Math.max(peak, ++pending)
+			await Promise.resolve()
+			pending--
+			return { num_docs: 1, attributes: [{ dim: 8, distance_metric: "COSINE" }] }
+		}
+		try {
+			const response = await appWith(infoRoutes).request("/info")
+			expect(response.status).toBe(200)
+			expect(await response.json()).toMatchObject({
+				result: {
+					vectorCount: names.length,
+					namespaces: { "": { vectorCount: 0 }, "counted-69": { vectorCount: 1 } },
+				},
+			})
+			expect(peak).toBeLessThanOrEqual(32)
+		} finally {
+			fakeRedis.send = originalSend
+			fakeRedis.smembers = originalMembers
+		}
+	})
+})
 
 describe("fetch ID validation parity with write path", () => {
 	test("rejects an id containing a control character", async () => {

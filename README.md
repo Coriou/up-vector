@@ -4,9 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Bun](https://img.shields.io/badge/runtime-Bun-f9f1e1?logo=bun)](https://bun.sh)
 
-Self-hosted [Upstash Vector](https://upstash.com/docs/vector/overall/getstarted)-compatible HTTP proxy for dense-vector and raw-text RAG workloads, backed by [Redis Stack](https://redis.io/docs/latest/operate/oss_and_stack/install/install-stack/).
+Self-hosted [Upstash Vector](https://upstash.com/docs/vector/overall/getstarted)-compatible HTTP proxy for dense-vector and raw-text RAG workloads, backed by Redis with the Search module.
 
-Drop-in replacement for the implemented dense-vector `@upstash/vector` SDK surface, plus `/upsert-data` and `/query-data` when you configure a server-side embedding provider. It is not a full Upstash Vector clone: sparse, hybrid, Upstash-hosted model behavior, and resumable query cursors are still unsupported. Uses Redis Stack (RediSearch) for HNSW vector indexing. Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, but for vectors).
+Drop-in replacement for the implemented dense-vector `@upstash/vector` SDK surface, plus `/upsert-data` and `/query-data` when you configure a server-side embedding provider. It is not a full Upstash Vector clone: sparse, hybrid, Upstash-hosted model behavior, and resumable query cursors are still unsupported. Uses Redis Search for HNSW vector indexing. Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, but for vectors).
 
 ## Quick Start
 
@@ -14,20 +14,24 @@ Drop-in replacement for the implemented dense-vector `@upstash/vector` SDK surfa
 git clone https://github.com/Coriou/up-vector.git
 cd up-vector
 cp .env.example .env
-# Edit .env — set UPVECTOR_TOKEN to a secret of your choice
+# Set UPVECTOR_TOKEN in .env to a unique secret (e.g. openssl rand -hex 32).
+# For a NEW installation on Redis 8.2, also set this in .env (Linux/macOS):
+# COMPOSE_FILE=docker-compose.yml:docker-compose.redis8.yml
 
 docker compose up -d
 ```
 
+The Redis 8 override uses a separate data volume. **Existing deployments** should follow the [migration runbook](docs/RUNBOOK.md#moving-from-redis-stack-to-redis-82) before enabling it. The base Compose file still selects the original Stack volume.
+
 The stack intentionally publishes **no host port** (`expose` only), so platform proxies
 like [Coolify](https://coolify.io) can join the Docker network and front the service directly.
-To reach it from your own machine instead, drop in an override before `up -d`:
+For local access, add the following override before `up -d`. If you set `COMPOSE_FILE`, append `:docker-compose.override.yml` to it.
 
 ```yaml
 # docker-compose.override.yml
 services:
   up-vector:
-    ports: ["${UPVECTOR_PORT:-8080}:8080"]
+    ports: ["127.0.0.1:${UPVECTOR_PORT:-8080}:8080"]
 ```
 
 The API is then available at `http://localhost:8080`.
@@ -147,7 +151,7 @@ curl -X POST http://localhost:8080/query-data \
 
 ## API Compatibility
 
-Implements the dense-vector subset of the [Upstash Vector REST API](https://upstash.com/docs/vector/api/endpoints), plus dense `/upsert-data` and `/query-data` through a configurable embedding provider. Validated by 495 tests including 74 using the real `@upstash/vector` SDK.
+Implements the dense-vector subset of the [Upstash Vector REST API](https://upstash.com/docs/vector/api/endpoints), plus dense `/upsert-data` and `/query-data` through a configurable embedding provider. Validated by 500 tests including 77 using the real `@upstash/vector` SDK.
 
 | Surface | Status | Notes |
 |----------|--------|-------|
@@ -162,7 +166,7 @@ Implements the dense-vector subset of the [Upstash Vector REST API](https://upst
 | `GET/POST /random[/{namespace}]` | Supported | Returns one random dense vector or `null` |
 | `DELETE/POST /reset[/{namespace}]` | Supported | Single namespace or all namespaces; resets preserve namespace entries |
 | `GET/POST /info` | Supported | Reports `indexType: "DENSE"` and namespace counts |
-| Namespace list/delete/rename | Supported | `list-namespaces`, `delete-namespace`, `rename-namespace` |
+| Namespace list/delete/rename | Supported | Names can contain spaces, Unicode and `#`. Redis key isolation requires rejecting `:`, control characters and glob characters (`*`, `?`, `[`, `]`, `\`). |
 | Sparse indexes and sparse vectors | Unsupported | Requests with `sparseVector` are rejected; see [sparse/hybrid architecture](./docs/architecture/sparse-hybrid.md) |
 | Hybrid indexes and fusion/query modes | Unsupported | No dense+sparse fusion yet |
 | Resumable query endpoints | Unsupported | Return explicit `501`; no cursor/session parity |
@@ -309,13 +313,13 @@ bun run typecheck        # TypeScript check
 
 ### Testing
 
-495 tests across three tiers:
+500 tests across three tiers:
 
 | Tier | Tests | Purpose |
 |------|-------|---------|
-| **Unit** | 353 | Filter parser, embedding providers, vector encode/decode, score normalization, key naming, middleware/config hardening, route validation |
+| **Unit** | 355 | Filter parser, embedding providers, vector encode/decode, score normalization, key naming, middleware/config hardening, route validation |
 | **Integration** | 68 | End-to-end REST behavior against Redis Stack, including raw-text data endpoints |
-| **SDK Compatibility** | 74 | Real `@upstash/vector` SDK against up-vector |
+| **SDK Compatibility** | 77 | Real `@upstash/vector` SDK against up-vector |
 
 ```bash
 ./scripts/test-all.sh    # Run everything (starts Redis + server automatically)
@@ -325,7 +329,7 @@ The test script honors `UPVECTOR_REDIS_PORT` and `UPVECTOR_PORT`, and otherwise 
 
 The local gate uses an isolated Compose project and disposable Redis volume, probes readiness, and removes only its own resources. Run `docker build -t up-vector:smoke . && ./scripts/docker-smoke.sh` to verify the production artifact (health, auth, upsert, and indexed query assertions). CI runs this smoke test on code PRs and weekly.
 
-Maintenance verified on 2026-10-28: Bun 1.4.4, Redis Stack `7.4.0-v8` (Redis 7.4.7), `@upstash/vector` 1.2.3 (registry latest). See the [maintenance audit](docs/audits/2026-10-28-maintenance.md) for dependency/security results and the [Astra adversarial audit](docs/audits/2026-10-28-astra-audit.md) for subsequent fixes, evidence, and remaining risks. Explicit-ID fetch/delete requests are capped at 1000 IDs for resource safety; split larger requests into batches.
+Maintenance verified on 2026-12-09 with Bun 1.4.5, SDK 1.2.6, Redis Stack 7.4.0-v8 and Redis 8.2.13. See the [December maintenance report](docs/audits/2026-12-09-maintenance.md) for the test matrix and outstanding risks. Explicit-ID fetch/delete requests are capped at 1000 IDs for resource safety; split larger requests into batches.
 
 The compatibility tests are the ultimate validation — they use the actual `@upstash/vector` TypeScript SDK, exercising the exact HTTP paths and request formats that production apps use. A weekly CI job also tests against the latest SDK version to catch incompatibilities early.
 
@@ -343,7 +347,7 @@ package visibility, and immutable digest deployment instructions.
 
 ```bash
 cp .env.example .env     # Set UPVECTOR_TOKEN
-docker compose up -d     # Starts up-vector + Redis Stack (network-internal; see Quick Start for host access)
+docker compose up -d     # Use the Redis selection and host access settings from Quick Start
 ```
 
 ### With up-redis (side-by-side)
@@ -353,7 +357,7 @@ Both services can share the same Redis Stack instance — up-redis handles stand
 ```yaml
 services:
   redis-stack:
-    image: redis/redis-stack-server:7.4.0-v8
+    image: redis:8.2.13
 
   up-redis:
     image: ghcr.io/coriou/up-redis:latest

@@ -9,14 +9,30 @@ services:
       UPVECTOR_PORT: "8080"
       UPVECTOR_METRIC: ${UPVECTOR_METRIC:-COSINE}
       UPVECTOR_LOG_LEVEL: ${UPVECTOR_LOG_LEVEL:-info}
+      # Optional app settings are resolved from the shell or .env.
+      UPVECTOR_DIMENSION:
+      UPVECTOR_LOG_FORMAT:
+      UPVECTOR_SHUTDOWN_TIMEOUT:
+      UPVECTOR_REQUEST_TIMEOUT:
+      UPVECTOR_REDIS_REINIT_AFTER_MS:
+      UPVECTOR_MAX_BODY_SIZE:
+      UPVECTOR_METRICS:
+      UPVECTOR_METRICS_TOKEN:
+      UPVECTOR_EMBEDDING_PROVIDER:
+      UPVECTOR_EMBEDDING_MODEL:
+      UPVECTOR_EMBEDDING_DIMENSION:
+      UPVECTOR_EMBEDDING_BASE_URL:
+      UPVECTOR_EMBEDDING_API_KEY:
+      UPVECTOR_EMBEDDING_TIMEOUT_MS:
+      UPVECTOR_EMBEDDING_RETRIES:
     depends_on:
       redis:
         condition: service_healthy
     restart: unless-stopped
 
   redis:
-    # Pinned for production stability. Dependabot (docker-compose ecosystem)
-    # proposes bumps; take them after the weekly canary-redis job is green.
+    # Existing Stack data volume. New deployments can select the maintained
+    # Redis image and separate data volume with docker-compose.redis8.yml.
     image: redis/redis-stack-server:7.4.0-v8
     volumes:
       - redis-data:/data
