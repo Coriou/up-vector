@@ -50,6 +50,13 @@ or establish whether a particular CVE is reachable through up-vector.
 [Alpine main secdb](https://secdb.alpinelinux.org/v3.24/main.json) ·
 [Alpine community secdb](https://secdb.alpinelinux.org/v3.24/community.json).
 
+The rebuilt linux/amd64 image ID was
+`sha256:26ee58da59a2fb6ab044664d8c437849e6b49375f5985a778f43b8ba4498d18c`.
+All 27 APKs matched the Alpine 3.24 package indexes on December 9. The 19
+installed source packages had zero outstanding CVEs with a published Alpine
+fix in those feeds. The image contains BusyBox 1.37.0-r32, OpenSSL 3.5.10-r0
+and zlib 1.4-r0.
+
 ## Application and operational fixes
 
 - `/info` previously omitted a namespace named `__proto__` and could report
@@ -68,7 +75,8 @@ or establish whether a particular CVE is reachable through up-vector.
 - Compose forwards configured application settings including the metrics
   scrape token, embedding settings and request limits. A rendered Compose
   configuration with synthetic values confirmed the settings and the separate
-  Redis 8 data mount. Docker excludes local `.env.*` files from build context.
+  Redis 8 data mount. A fresh copy of the example environment requires the
+  operator to supply a token. Docker excludes local `.env.*` files from build context.
 - The Docker smoke test checks finite scores and each returned vector
   component. Cleanup uses the IDs of resources created by that invocation.
 
@@ -84,6 +92,15 @@ Existing operators must restore and verify a backup before cutover.
 [Migration runbook](../RUNBOOK.md#moving-from-redis-stack-to-redis-82) ·
 [Upstream Stack maintenance notice](https://github.com/redis-stack).
 
+A single-node RDB migration rehearsal seeded three vectors through the API on
+Stack 7.4.0-v8, including the same ID in two namespaces, Unicode metadata and
+raw text. A freshly started Redis 8.2.13 loaded the snapshot on a separate
+volume. A cold API process reported dimension 4 and the correct counts. Fetch
+returned all fields and each indexed self-match scored 1 within 1e-6. The
+original API still returned the source records after the restore. The fixture
+exercised the application image before the Alpine-only refresh. Coverage
+excludes AOF, clusters, other modules, production scale and live cutover.
+
 ## Verification
 
 | Local gate | Result |
@@ -92,8 +109,15 @@ Existing operators must restore and verify a backup before cutover.
 | December code, Bun 1.4.5, Stack 7.4.0-v8 | 355 unit, 68 integration, 77 SDK tests passed |
 | December code, Bun 1.4.5, Redis 8.2.13 | 355 unit, 68 integration, 77 SDK tests passed |
 | Frozen install, typecheck, Biome, Bun production bundle | Passed |
+| linux/amd64 rebuilt production image running as `bun` | Readiness, unauthenticated 401, upsert, indexed ID, metadata, vector components and finite self-match score passed |
 | Actionlint, ShellCheck, shell syntax and whitespace | Passed |
 | Audit workflow shell | Old and new lockfiles returned five and zero advisories. Nine fixtures covered clean, advisory and infrastructure failures. Four cases checked notification selection. |
+
+GitHub ran all three workflows successfully against branch revision
+`d14a2e1`. The publication runbook requires fresh checks on the final main
+commit after merge. [Test](https://github.com/Coriou/up-vector/actions/runs/48266421682) ·
+[SDK Compatibility](https://github.com/Coriou/up-vector/actions/runs/48266532831) ·
+[Maintenance](https://github.com/Coriou/up-vector/actions/runs/48266533926).
 
 ## Scope and outstanding risks
 

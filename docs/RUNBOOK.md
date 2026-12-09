@@ -179,12 +179,11 @@ reference when immutable identity matters. Pushes are not transactional: if
 No Git version tag or GitHub release is created. Concurrent commits to main can
 still occur after the final check; keep main stable during publication.
 
-For the first publication, check package visibility in GitHub Packages and set
-it to public if needed for anonymous pulls promised by the deployment example.
-If the package already exists, grant this repository Actions access to it; do
-not work around missing package permissions by adding a personal token. A green
-workflow plus its registry digest establishes publication; this runbook does
-not claim the image has already been published.
+The [October publication](https://github.com/Coriou/up-vector/actions/runs/40669180595)
+completed successfully for `b997de1`. For later releases, verify the registry
+digest from that release's own workflow summary. If repository ownership or
+visibility changes, check public package visibility and grant the repository
+Actions access to the package.
 
 To reproduce the local artifact check on an amd64 Docker host at the target SHA:
 
