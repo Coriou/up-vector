@@ -13,4 +13,4 @@ services:
 
   redis:
     ports:
-      - "${UPVECTOR_REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${UPVECTOR_REDIS_PORT:-6379}:6379"

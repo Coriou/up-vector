@@ -177,4 +177,11 @@ describe("SDK: query", () => {
 		expect(results[0].length).toBe(2)
 		expect(results[0][0].id).toBe("q1")
 	})
+
+	test("returns one empty result array per query when nothing matches", async () => {
+		const query = { vector: baseVec, topK: 1, filter: "type = 'nonexistent'" }
+		expect(await index.queryMany([query])).toEqual([[]])
+		const results = await index.queryMany([query, query], { namespace: "absent-query-namespace" })
+		expect(results).toEqual([[], []])
+	})
 })

@@ -1,10 +1,12 @@
 import { type Context, Hono } from "hono"
 import { config } from "../config"
 import { getClient } from "../redis"
-import { loadDimension, parseNumDocs } from "../translate/index"
-import { indexName, NS_REGISTRY } from "../translate/keys"
+import { loadDimension, parseNumDocs, readIndexInfo } from "../translate/index"
+import { NS_REGISTRY } from "../translate/keys"
 
 export const infoRoutes = new Hono()
+
+const INFO_BATCH_SIZE = 32
 
 const handleInfo = async (c: Context) => {
 	const redis = getClient()
@@ -13,39 +15,26 @@ const handleInfo = async (c: Context) => {
 	// Ensure default namespace is always included (Upstash always returns it)
 	const allNamespaces = namespaceNames.includes("") ? namespaceNames : ["", ...namespaceNames]
 
-	const namespaces: Record<string, { vectorCount: number; pendingVectorCount: number }> = {}
+	const namespaces: Record<string, { vectorCount: number; pendingVectorCount: number }> =
+		Object.create(null)
 	let totalVectorCount = 0
 	let detectedDimension = config.dimension ?? 0
 
-	// Fetch vector counts in parallel (auto-pipelined by Bun.redis)
-	const infos = await Promise.all(
-		allNamespaces.map(async (ns) => {
-			let vectorCount = 0
-			try {
-				const info = (await redis.send("FT.INFO", [indexName(ns)])) as unknown[]
-				vectorCount = parseNumDocs(info)
-			} catch {
-				// Index might not exist (namespace registered but no vectors upserted yet)
-			}
-			return { ns, vectorCount }
-		}),
-	)
-
-	for (const { ns, vectorCount } of infos) {
-		namespaces[ns] = { vectorCount, pendingVectorCount: 0 }
-		totalVectorCount += vectorCount
-	}
-
-	// If we still don't know the dimension (cold cache after restart), query Redis
-	// for the first namespace that has any vectors. loadDimension() consults FT.INFO.
-	if (detectedDimension === 0) {
-		for (const { ns, vectorCount } of infos) {
-			if (vectorCount > 0) {
-				const dim = await loadDimension(ns)
-				if (dim !== undefined) {
-					detectedDimension = dim
-					break
-				}
+	// Pipeline a bounded number of FT.INFO replies even on large multi-tenant indexes.
+	for (let start = 0; start < allNamespaces.length; start += INFO_BATCH_SIZE) {
+		const batch = allNamespaces.slice(start, start + INFO_BATCH_SIZE)
+		const counts = await Promise.all(
+			batch.map(async (ns) => {
+				const info = await readIndexInfo(ns)
+				return info === undefined ? 0 : parseNumDocs(info)
+			}),
+		)
+		for (const [i, ns] of batch.entries()) {
+			const vectorCount = counts[i]
+			namespaces[ns] = { vectorCount, pendingVectorCount: 0 }
+			totalVectorCount += vectorCount
+			if (detectedDimension === 0 && vectorCount > 0) {
+				detectedDimension = (await loadDimension(ns)) ?? 0
 			}
 		}
 	}

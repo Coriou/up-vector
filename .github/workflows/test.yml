@@ -4,28 +4,62 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [src/**, tests/**, scripts/**, package.json, bun.lock, Dockerfile, .github/workflows/**]
+    paths:
+      [
+        src/**,
+        tests/**,
+        scripts/**,
+        package.json,
+        bun.lock,
+        Dockerfile,
+        .dockerignore,
+        docker-compose*.yml,
+        biome.json,
+        bunfig.toml,
+        tsconfig.json,
+        .github/workflows/**,
+      ]
   pull_request:
-    paths: [src/**, tests/**, scripts/**, package.json, bun.lock, Dockerfile, .github/workflows/**]
+    paths:
+      [
+        src/**,
+        tests/**,
+        scripts/**,
+        package.json,
+        bun.lock,
+        Dockerfile,
+        .dockerignore,
+        docker-compose*.yml,
+        biome.json,
+        bunfig.toml,
+        tsconfig.json,
+        .github/workflows/**,
+      ]
+
+permissions:
+  contents: read
 
 jobs:
   unit:
     name: Unit Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          bun-version: 1.4.4
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
 
       - name: Cache Bun dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
 
       - run: bun install --frozen-lockfile
+      - run: bun audit
       - run: bun run typecheck
       - run: bun run lint
       - run: bun test tests/unit
@@ -38,8 +72,8 @@ jobs:
     needs: unit
     services:
       redis:
-        # Pinned baseline; redis-stack@latest is exercised weekly by the
-        # canary-redis job in maintenance.yml. Bump after that goes green.
+        # Preserve the Redis Stack 7.4 baseline. Maintenance also runs the
+        # suites against the maintained Redis 8.2 line every week.
         image: redis/redis-stack-server:7.4.0-v8
         ports:
           - 6379:6379
@@ -55,13 +89,15 @@ jobs:
       UPVECTOR_EMBEDDING_MODEL: fake-embedding
       UPVECTOR_EMBEDDING_DIMENSION: 8
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          bun-version: 1.4.4
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
 
       - name: Cache Bun dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -101,6 +137,8 @@ jobs:
     name: Docker artifact smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: docker build -t up-vector:smoke .
       - run: ./scripts/docker-smoke.sh up-vector:smoke 7.4.0-v8

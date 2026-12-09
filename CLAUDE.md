@@ -13,7 +13,7 @@ Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, bu
 - **Validation:** Zod v4
 - **Linting/Format:** Biome v2
 - **Testing:** `bun test` (built-in, Jest-compatible)
-- **Container:** Docker (oven/bun:1.4.4-alpine) + Redis Stack (pinned `7.4.0-v8`)
+- **Container:** Docker (oven/bun:1.4.5-alpine) + Redis Stack (legacy `7.4.0-v8`) or Redis `8.2.13`
 
 **Not a Next.js/Vercel project.** Pure backend service.
 
@@ -155,7 +155,7 @@ All prefixed `UPVECTOR_`:
 ## Implementation Status
 
 Phases 1-6 complete. Dense-vector CRUD + query + filtering + namespaces + production hardening + provider-backed `/upsert-data`/`/query-data`.
-495 tests passing (353 unit, 68 integration, 74 SDK compatibility), verified 2026-10-28 with Bun 1.4.4 and SDK 1.2.3 (latest). Deep audits run per `docs/workflows/deep-audit.md`; open findings tracked under the `deep-audit` issue label.
+500 tests passing (355 unit, 68 integration, 77 SDK compatibility), verified 2026-12-09 with Bun 1.4.5 and SDK 1.2.6. See the [maintenance report](docs/audits/2026-12-09-maintenance.md). Deep audits run per `docs/workflows/deep-audit.md`; open findings tracked under the `deep-audit` issue label.
 Latest adversarial review: [`docs/audits/2026-10-28-astra-audit.md`](docs/audits/2026-10-28-astra-audit.md). Reads have a conservative 64 MiB projection budget; request deadlines prevent later Redis dispatch but cannot roll back issued commands. PATCH uses bounded compare-and-write retries (409 on contention).
 Production hardening includes structured JSON logging, graceful shutdown, health probes, request timeouts, Prometheus metrics (optional scrape token), body limits, binary vector round-trip protection, Redis client self-heal, and process-level error handlers.
 See `PLAN.md` for the full architecture and phase breakdown.

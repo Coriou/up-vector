@@ -1,7 +1,7 @@
 name: Maintenance
 
 # Weekly drift canaries + security audit. Everything here watches things that
-# float OUTSIDE our lockfile: Bun runtime, Redis Stack image, npm advisory DB,
+# float OUTSIDE our lockfile: Bun runtime, Redis image, npm advisory DB,
 # and the Docker artifact path users actually deploy.
 #
 # Failure model:
@@ -16,47 +16,46 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 env:
-  BUN_PIN: "1.4.4" # must match test.yml / compat.yml
+  BUN_PIN: "1.4.5" # must match test.yml / compat.yml
   REDIS_PIN: "7.4.0-v8" # must match test.yml / compat.yml / docker-compose.yml
 
 jobs:
   security-audit:
     name: Security audit (bun audit)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      issue_reported: ${{ steps.security_issue.outcome }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_PIN }}
-
-      - name: Cache Bun dependencies
-        uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-
-      - run: bun install --frozen-lockfile
 
       - name: Audit lockfile against advisory DB
         id: audit
         run: |
-          set +e
-          bun audit --json > audit.json
-          STATUS=$?
-          set -e
-
-          # Empty output + failure = registry/network error, not "no vulns".
-          # Fail the job so the notify issue fires instead of staying silent.
-          if [ ! -s audit.json ]; then
-            echo "::error::bun audit produced no output (exit $STATUS) — infra failure"
+          # bun audit reads bun.lock directly, without installing packages.
+          STATUS=0
+          bun audit --json > audit.json || STATUS=$?
+          COUNT=$(jq -se '
+            if length == 1 and (.[0] | type == "object" and
+              all(.[]; type == "array" and all(.[]; type == "object" and
+                (.title | type == "string") and (.severity | type == "string") and
+                (.url | type == "string") and (.vulnerable_versions | type == "string"))))
+            then [.[0][] | length] | add // 0
+            else error("Unexpected bun audit response") end
+          ' audit.json)
+          if ! { [[ "$STATUS" == 0 && "$COUNT" == 0 ]] || [[ "$STATUS" == 1 && "$COUNT" -gt 0 ]]; }; then
+            echo "::error::Inconsistent bun audit result (exit $STATUS, $COUNT advisories)"
             exit 1
           fi
-
-          COUNT=$(jq '[.[] | length] | add // 0' audit.json)
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           echo "Advisories found: $COUNT"
 
@@ -69,6 +68,7 @@ jobs:
           fi
 
       - name: Open or update security issue
+        id: security_issue
         if: steps.audit.outputs.count != '0'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,6 +93,12 @@ jobs:
             gh issue create --title "$TITLE" --label "security,automated" --body "$BODY"
           fi
 
+      - name: Block release on outstanding advisories
+        if: steps.audit.outputs.count != '0'
+        run: |
+          echo "::error::Advisories affect this lockfile. Resolve them before publication."
+          exit 1
+
   canary-bun:
     name: "Canary: bun@latest"
     runs-on: ubuntu-latest
@@ -113,8 +119,10 @@ jobs:
       UPVECTOR_EMBEDDING_MODEL: fake-embedding
       UPVECTOR_EMBEDDING_DIMENSION: 8
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
 
@@ -153,11 +161,11 @@ jobs:
         run: cat up-vector.log || true
 
   canary-redis:
-    name: "Canary: redis-stack@latest"
+    name: "Canary: Redis 8.2 (extended support)"
     runs-on: ubuntu-latest
     services:
       redis:
-        image: redis/redis-stack-server:latest
+        image: redis:8.2
         ports:
           - 6379:6379
         options: >-
@@ -172,8 +180,10 @@ jobs:
       UPVECTOR_EMBEDDING_MODEL: fake-embedding
       UPVECTOR_EMBEDDING_DIMENSION: 8
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_PIN }}
 
@@ -197,7 +207,7 @@ jobs:
           cat up-vector.log || true
           exit 1
 
-      - name: Integration + compatibility against latest Redis Stack
+      - name: Integration + compatibility against maintained Redis 8.2
         run: |
           bun test tests/integration
           bun test tests/compatibility
@@ -210,7 +220,7 @@ jobs:
     name: Docker build + smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build image
         run: docker build -t up-vector:smoke .
@@ -220,6 +230,8 @@ jobs:
 
   notify:
     name: Open issue on failures
+    permissions:
+      issues: write
     needs: [security-audit, canary-bun, canary-redis, docker-smoke]
     if: ${{ failure() }}
     runs-on: ubuntu-latest
@@ -227,10 +239,15 @@ jobs:
       - name: Create or comment on failure issue
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          JOB_RESULTS: ${{ toJSON(needs) }}
         run: |
-          # shellcheck disable=SC2016
-          FAILED=$(jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")' \
-            <<< '${{ toJSON(needs) }}')
+          # The advisory job already opens a security issue. Keep infrastructure
+          # and canary failures visible, including a failure to post that issue.
+          FAILED=$(jq -r '[to_entries[] |
+            select(.value.result == "failure" or .value.result == "cancelled") |
+            select(.key != "security-audit" or .value.outputs.issue_reported != "success") |
+            .key] | join(", ")' <<< "$JOB_RESULTS")
           if [ -z "$FAILED" ]; then
             echo "No failed jobs, nothing to report"
             exit 0

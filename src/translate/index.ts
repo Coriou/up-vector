@@ -47,30 +47,33 @@ export async function loadDimension(ns: string): Promise<number | undefined> {
 	const cached = dimensionMap.get(ns)
 	if (cached !== undefined) return cached
 
-	const idx = indexName(ns)
+	const info = await readIndexInfo(ns)
+	if (info === undefined) return undefined
+
+	const dim = parseDimensionFromInfo(info)
+	if (dim !== undefined) {
+		validateIndexCompatibility(
+			ns,
+			dim,
+			parseMetricFromInfo(info),
+			config.dimension,
+			toRedisDistanceMetric(config.metric),
+		)
+		cacheIndex(ns, dim, generation)
+	}
+	return dim
+}
+
+/** A reset namespace can stay registered after its RediSearch index is dropped. */
+export async function readIndexInfo(ns: string): Promise<unknown> {
 	const redis = getClient()
 	try {
-		const info = await redis.send("FT.INFO", [idx])
-		const dim = parseDimensionFromInfo(info)
-		if (dim !== undefined) {
-			// Metric is process-wide config; dimension is being discovered
-			// here, so only metric compatibility is checkable at this boundary.
-			validateIndexCompatibility(
-				ns,
-				dim,
-				parseMetricFromInfo(info),
-				config.dimension,
-				toRedisDistanceMetric(config.metric),
-			)
-			cacheIndex(ns, dim, generation)
-			return dim
-		}
+		return await redis.send("FT.INFO", [indexName(ns)])
 	} catch (err) {
-		// Index does not exist yet — that's fine, the caller will create it.
-		// Compatibility mismatches must surface instead of being swallowed.
-		if (err instanceof ValidationError) throw err
+		const message = err instanceof Error ? err.message : String(err)
+		if (isMissingIndexError(message)) return undefined
+		throw err
 	}
-	return undefined
 }
 
 export async function ensureIndex(ns: string, dimension: number): Promise<void> {

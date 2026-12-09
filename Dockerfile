@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.4-alpine AS builder
+FROM oven/bun:1.4.5-alpine AS builder
 
 WORKDIR /app
 
@@ -11,12 +11,12 @@ RUN bun build src/index.ts --target=bun --outdir=dist --minify
 
 # ---
 
-FROM oven/bun:1.4.4-alpine
+FROM oven/bun:1.4.5-alpine
 
 WORKDIR /app
 
-# curl is only used by the HEALTHCHECK below.
-RUN apk add --no-cache curl
+# Refresh inherited Alpine packages on release builds. curl serves the healthcheck.
+RUN apk --no-cache upgrade && apk add --no-cache curl
 
 # Copy artifacts as the non-root `bun` user (uid 1000) that ships with the
 # upstream image. Running as root would let a process escape into the rest of

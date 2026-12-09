@@ -39,6 +39,25 @@ describe("SDK: namespaces", () => {
 		await ns.reset()
 	})
 
+	test("addresses namespaces containing spaces, Unicode and a URL fragment character", async () => {
+		const name = "release notes #été"
+		const ns = index.namespace(name)
+		const id = randomID()
+		await ns.upsert({ id, vector: randomVector() })
+		expect(await index.listNamespaces()).toContain(name)
+		expect((await ns.fetch([id]))[0]?.id).toBe(id)
+		expect(await index.fetch([id])).toEqual([null])
+		await index.deleteNamespace(name)
+		expect(await index.listNamespaces()).not.toContain(name)
+	})
+
+	test("includes a namespace named __proto__ in index info", async () => {
+		await index.namespace("__proto__").upsert({ id: randomID(), vector: randomVector() })
+		const info = await index.info()
+		expect(Object.hasOwn(info.namespaces, "__proto__")).toBe(true)
+		await index.deleteNamespace("__proto__")
+	})
+
 	test("should list namespaces", async () => {
 		await index.upsert({ id: randomID(), vector: randomVector() })
 		const ns = index.namespace("listed-ns")
