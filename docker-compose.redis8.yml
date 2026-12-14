@@ -1,7 +1,7 @@
 # Use with docker-compose.yml. Restore or seed this separate volume before cutover.
 services:
   redis:
-    image: redis:8.2.13
+    image: redis:8.12.2
     volumes:
       - redis8-data:/data
 
