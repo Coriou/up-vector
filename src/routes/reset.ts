@@ -1,9 +1,9 @@
 import { type Context, Hono } from "hono"
 import { log } from "../logger"
+import { changeNamespaces } from "../namespace-gate"
 import { getClient } from "../redis"
 import { dropIndex } from "../translate/index"
 import {
-	assertWritable,
 	deleteKeysByPattern,
 	EMBEDDING_NS_REGISTRY,
 	NS_REGISTRY,
@@ -18,6 +18,11 @@ const handleReset = async (c: Context) => {
 	const ns = c.req.param("namespace") ?? ""
 	validateNamespace(ns)
 	const all = c.req.query("all") !== undefined
+	await changeNamespaces(all ? [] : [ns], () => reset(ns, all))
+	return c.json({ result: "Success" })
+}
+
+async function reset(ns: string, all: boolean) {
 	const redis = getClient()
 
 	if (all) {
@@ -89,15 +94,12 @@ const handleReset = async (c: Context) => {
 		await redis.del(EMBEDDING_NS_REGISTRY, RENAMES)
 	} else {
 		// Reset single namespace
-		await assertWritable(ns)
 		await dropIndex(ns)
 		await deleteKeysByPattern(`${vectorPrefix(ns)}*`)
 		// Keep the namespace registered if it was known before reset. Resetting an
 		// unknown namespace remains a no-op and does not create a new namespace.
 		await redis.srem(EMBEDDING_NS_REGISTRY, ns)
 	}
-
-	return c.json({ result: "Success" })
 }
 
 resetRoutes.post("/reset/:namespace?", handleReset)

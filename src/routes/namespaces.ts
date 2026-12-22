@@ -1,10 +1,10 @@
 import { type Context, Hono } from "hono"
 import { z } from "zod"
 import { ValidationError } from "../errors"
+import { changeNamespaces } from "../namespace-gate"
 import { getClient } from "../redis"
 import { dropIndex, ensureIndex, loadDimension, readIndexInfo } from "../translate/index"
 import {
-	assertWritable,
 	deleteKeysByPattern,
 	EMBEDDING_NS_REGISTRY,
 	MAX_SCAN_ITERATIONS,
@@ -35,13 +35,13 @@ const handleDeleteNamespace = async (c: Context) => {
 		return c.json({ error: "Namespace is required", status: 400 }, 400)
 	}
 	validateNamespace(ns)
-	await assertWritable(ns)
-	const redis = getClient()
-
-	await dropIndex(ns)
-	await deleteKeysByPattern(`${vectorPrefix(ns)}*`)
-	await redis.srem(NS_REGISTRY, ns)
-	await redis.srem(EMBEDDING_NS_REGISTRY, ns)
+	await changeNamespaces([ns], async () => {
+		const redis = getClient()
+		await dropIndex(ns)
+		await deleteKeysByPattern(`${vectorPrefix(ns)}*`)
+		await redis.srem(NS_REGISTRY, ns)
+		await redis.srem(EMBEDDING_NS_REGISTRY, ns)
+	})
 
 	return c.json({ result: "Success" })
 }
@@ -72,7 +72,9 @@ namespaceRoutes.post("/rename-namespace", async (c) => {
 		return c.json({ result: { renamed: true } })
 	}
 
-	const renamed = await rename(parsed)
+	const renamed = await changeNamespaces([parsed.namespace, parsed.newNamespace], () =>
+		rename(parsed),
+	)
 	return c.json({ result: { renamed } })
 })
 

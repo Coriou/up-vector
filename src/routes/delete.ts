@@ -4,9 +4,9 @@ import { z } from "zod"
 import { ValidationError } from "../errors"
 import type { FilterNode } from "../filter"
 import { compileFilter, evaluate } from "../filter"
+import { writeNamespace } from "../namespace-gate"
 import { getClient } from "../redis"
 import {
-	assertWritable,
 	deleteKeysByPattern,
 	escapeGlobMeta,
 	MAX_SCAN_ITERATIONS,
@@ -48,7 +48,10 @@ const handleDelete = async (c: Context) => {
 	}
 	const ns = c.req.param("namespace") ?? ""
 	validateNamespace(ns)
-	await assertWritable(ns)
+	return writeNamespace(ns, () => deleteVectors(c, ns, parsed))
+}
+
+async function deleteVectors(c: Context, ns: string, parsed: z.infer<typeof DeleteBody>) {
 	const redis = getClient()
 
 	// Delete by IDs

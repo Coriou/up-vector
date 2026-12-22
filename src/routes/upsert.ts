@@ -1,10 +1,11 @@
 import { Hono } from "hono"
 import { z } from "zod"
 import { ValidationError } from "../errors"
+import { writeNamespace } from "../namespace-gate"
 import { getClient } from "../redis"
 import { ensureIndex, loadDimension } from "../translate/index"
 import {
-	assertWritable,
+	EMBEDDING_NS_REGISTRY,
 	NS_REGISTRY,
 	validateId,
 	validateNamespace,
@@ -99,9 +100,12 @@ upsertRoutes.post("/upsert/:namespace?", async (c) => {
 
 export type DenseVectorInput = z.infer<typeof VectorSchema>
 
-export async function upsertDenseVectors(ns: string, vectors: DenseVectorInput[]): Promise<void> {
+export async function upsertDenseVectors(
+	ns: string,
+	vectors: DenseVectorInput[],
+	embedded = false,
+): Promise<void> {
 	validateNamespace(ns)
-	const redis = getClient()
 
 	// Validate dimension consistency within the batch (Zod already enforces dim >= 1)
 	const dim = vectors[0].vector.length
@@ -114,10 +118,17 @@ export async function upsertDenseVectors(ns: string, vectors: DenseVectorInput[]
 		}
 	}
 
+	await writeNamespace(ns, async () => {
+		await storeVectors(ns, vectors, dim)
+		if (embedded) await getClient().sadd(EMBEDDING_NS_REGISTRY, ns)
+	})
+}
+
+async function storeVectors(ns: string, vectors: DenseVectorInput[], dim: number) {
+	const redis = getClient()
 	// Validate against existing namespace dimension. loadDimension() consults the
 	// in-memory cache first and falls back to FT.INFO so we still catch mismatches
 	// after a server restart that didn't fully sync indexes.
-	await assertWritable(ns)
 	const existingDim = await loadDimension(ns)
 	if (existingDim !== undefined && existingDim !== dim) {
 		throw new ValidationError(`Dimension mismatch: namespace expects ${existingDim}, got ${dim}`)
@@ -135,7 +146,7 @@ export async function upsertDenseVectors(ns: string, vectors: DenseVectorInput[]
 	// pipeline. The Lua path is used instead of HSET + HDEL so replacement
 	// semantics do not expose stale metadata/data between commands. It also
 	// preserves the binary vec blob; redis.hset() would UTF-8 encode Buffers.
-	const writes: Promise<unknown>[] = vectors.map((v) => {
+	const writes: Promise<unknown>[] = vectors.map(async (v) => {
 		const key = vectorKey(ns, v.id)
 		const args: (string | Buffer)[] = [
 			UPSERT_DENSE_LUA,
@@ -151,6 +162,12 @@ export async function upsertDenseVectors(ns: string, vectors: DenseVectorInput[]
 		]
 		return redis.send("EVAL", args as string[])
 	})
-	writes.push(redis.sadd(NS_REGISTRY, ns))
-	await Promise.all(writes)
+	try {
+		writes.push(redis.sadd(NS_REGISTRY, ns))
+		await Promise.all(writes)
+	} catch (error) {
+		// Even a synchronous deadline error can leave earlier writes in flight.
+		await Promise.allSettled(writes)
+		throw error
+	}
 }

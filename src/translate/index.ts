@@ -11,6 +11,9 @@ const dimensionMap = new Map<string, number>()
 // Per-index in-flight FT.CREATE — serializes concurrent first-upserts so we don't
 // fire two FT.CREATE commands and rely on the "Index already exists" catch.
 const pendingIndexCreations = new Map<string, Promise<void>>()
+// Reads can race a drop. One counter avoids retaining every dropped name.
+// An unrelated drop only costs a cache miss for an in-flight cold lookup.
+let drops = 0
 
 let cacheGeneration = redisGeneration()
 function refreshCacheGeneration(): number {
@@ -47,6 +50,7 @@ export async function loadDimension(ns: string): Promise<number | undefined> {
 	const cached = dimensionMap.get(ns)
 	if (cached !== undefined) return cached
 
+	const before = drops
 	const info = await readIndexInfo(ns)
 	if (info === undefined) return undefined
 
@@ -59,7 +63,7 @@ export async function loadDimension(ns: string): Promise<number | undefined> {
 			config.dimension,
 			toRedisDistanceMetric(config.metric),
 		)
-		cacheIndex(ns, dim, generation)
+		if (drops === before) cacheIndex(ns, dim, generation)
 	}
 	return dim
 }
@@ -192,11 +196,13 @@ export async function dropIndex(ns: string): Promise<void> {
 		if (!isMissingIndexError(msg)) {
 			throw err
 		}
-	}
-
-	if (refreshCacheGeneration() === generation) {
-		knownIndexes.delete(idx)
-		dimensionMap.delete(ns)
+	} finally {
+		// Invalidate even on a lost reply. Redis may have dropped the index.
+		drops++
+		if (refreshCacheGeneration() === generation) {
+			knownIndexes.delete(idx)
+			dimensionMap.delete(ns)
+		}
 	}
 }
 

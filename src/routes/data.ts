@@ -2,8 +2,7 @@ import { Hono } from "hono"
 import { z } from "zod"
 import { getEmbeddingProvider } from "../embedding"
 import { EmbeddingProviderError } from "../errors"
-import { getClient } from "../redis"
-import { EMBEDDING_NS_REGISTRY, validateNamespace } from "../translate/keys"
+import { validateNamespace } from "../translate/keys"
 import { type DenseQuery, executeQuery } from "./query"
 import { MAX_METADATA_BYTES, upsertDenseVectors } from "./upsert"
 
@@ -85,8 +84,7 @@ dataRoutes.post("/upsert-data/:namespace?", async (c) => {
 		metadata: item.metadata,
 		data: item.data,
 	}))
-	await upsertDenseVectors(ns, vectors)
-	await getClient().sadd(EMBEDDING_NS_REGISTRY, ns)
+	await upsertDenseVectors(ns, vectors, true)
 
 	return c.json({ result: "Success" })
 })

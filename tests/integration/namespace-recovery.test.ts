@@ -245,6 +245,49 @@ function hold(match: (cmd: Command) => boolean) {
 	return { entered: entered.promise, release: release.resolve }
 }
 
+test("writes to both names wait for a live rename while other namespaces progress", async () => {
+	await seed()
+	const gate = hold((cmd) => !!movingKey(cmd))
+	const moving = rename()
+	await gate.entered
+	const source = post(`/upsert/${a}`, { id: "fresh", vector })
+	const target = post(`/upsert/${b}`, { id: "one", vector: [0, 1, 0] })
+	try {
+		await seed(c)
+	} finally {
+		gate.release()
+	}
+	expect(await (await moving).json()).toEqual({ result: { renamed: true } })
+	expect((await source).status).toBe(200)
+	expect((await target).status).toBe(200)
+	await verify(a, ["fresh"])
+	expect(await result(`/fetch/${b}`, { ids: ["one"], includeVectors: true })).toEqual([
+		{ id: "one", vector: [0, 1, 0] },
+	])
+})
+
+test("reset all waits for the embedding mark and excludes new namespaces", async () => {
+	await resetAll()
+	const gate = hold(({ name, args }) => name === "SADD" && args[0] === "_embedding_ns_registry")
+	const write = post(`/upsert-data/${a}`, { id: "text", data: "example" })
+	await gate.entered
+	const reset = post("/reset?all=true")
+	try {
+		// Let reset enter with its normal deadline before shortening the next one.
+		await result("/list-namespaces")
+		config.requestTimeout = 100
+		expect((await post(`/upsert/${c}`, { id: "late", vector })).status).toBe(504)
+	} finally {
+		config.requestTimeout = originalTimeout
+		gate.release()
+	}
+	expect((await write).status).toBe(200)
+	expect((await reset).status).toBe(200)
+	expect(await real.getClient().sismember("_embedding_ns_registry", a)).toBe(false)
+	await seed(c, ["live"])
+	await verify(c, ["live"])
+})
+
 test("an upsert during namespace deletion stays listed and searchable", async () => {
 	await seed()
 	const gate = hold(

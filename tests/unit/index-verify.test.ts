@@ -21,7 +21,7 @@ mock.module("../../src/redis", () => ({
 }))
 
 // Dynamic import: the module under test must bind the stubbed redis module.
-const { ensureIndex, getDetectedDimension, loadDimension } = await import(
+const { dropIndex, ensureIndex, getDetectedDimension, loadDimension } = await import(
 	"../../src/translate/index"
 )
 
@@ -115,6 +115,27 @@ test("old in-flight creation cannot overwrite a new Redis generation's cache", a
 	old.resolve("OK")
 	await expect(pending).rejects.toThrow(/Dimension mismatch/)
 	expect(getDetectedDimension("generation-race")).toBe(4)
+})
+
+test("a cold lookup resolved in the same tick as a drop cannot suppress the next create", async () => {
+	const ns = "drop-race"
+	const info = Promise.withResolvers<unknown>()
+	const dropped = Promise.withResolvers<unknown>()
+	let creates = 0
+	send = (command) => {
+		if (command === "FT.INFO") return info.promise
+		if (command === "FT.DROPINDEX") return dropped.promise
+		if (command === "FT.CREATE") creates++
+		return Promise.resolve("OK")
+	}
+	const lookup = loadDimension(ns)
+	const drop = dropIndex(ns)
+	info.resolve(resp3Info(3))
+	dropped.resolve("OK")
+	await Promise.all([lookup, drop])
+	expect(getDetectedDimension(ns)).toBeUndefined()
+	await ensureIndex(ns, 3)
+	expect(creates).toBe(1)
 })
 
 test("coalesced creator revalidates dimensions if reconnect clears its cache", async () => {

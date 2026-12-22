@@ -1,19 +1,14 @@
-import { Hono } from "hono"
+import { type Context, Hono } from "hono"
 import { HTTPException } from "hono/http-exception"
 import { z } from "zod"
 import { config } from "../config"
 import { getEmbeddingProvider } from "../embedding"
 import { EmbeddingProviderError, ValidationError } from "../errors"
 import { mergePatch } from "../merge-patch"
+import { writeNamespace } from "../namespace-gate"
 import { getClient } from "../redis"
 import { loadDimension } from "../translate/index"
-import {
-	assertWritable,
-	EMBEDDING_NS_REGISTRY,
-	validateId,
-	validateNamespace,
-	vectorKey,
-} from "../translate/keys"
+import { EMBEDDING_NS_REGISTRY, validateId, validateNamespace, vectorKey } from "../translate/keys"
 import { encodeVector, encodeVectorBase64, finiteNumber } from "../translate/vectors"
 import { MAX_DATA_LENGTH, MAX_METADATA_BYTES } from "./upsert"
 
@@ -86,16 +81,32 @@ updateRoutes.post("/update/:namespace?", async (c) => {
 	const ns = c.req.param("namespace") ?? ""
 	validateNamespace(ns)
 	validateId(parsed.id)
-	await assertWritable(ns)
+	// Release the namespace during the provider call. Recheck embedding mode
+	// under the gate in case a reset or rename changed it while we waited.
+	let embedded: number[] | undefined
+	for (;;) {
+		const response = await writeNamespace(ns, async () => {
+			const shouldEmbed =
+				parsed.vector === undefined &&
+				parsed.data !== undefined &&
+				config.embeddingProvider !== "disabled" &&
+				(await getClient().sismember(EMBEDDING_NS_REGISTRY, ns))
+			if (shouldEmbed && !embedded) return
+			return update(c, ns, parsed, shouldEmbed ? embedded : parsed.vector)
+		})
+		if (response) return response
+		embedded = await embedUpdatedData(parsed.data)
+	}
+})
+
+async function update(
+	c: Context,
+	ns: string,
+	parsed: z.infer<typeof UpdateBody>,
+	vector?: number[],
+) {
 	const redis = getClient()
 	const key = vectorKey(ns, parsed.id)
-	const shouldEmbedData =
-		parsed.vector === undefined &&
-		parsed.data !== undefined &&
-		config.embeddingProvider !== "disabled" &&
-		(await redis.sismember(EMBEDDING_NS_REGISTRY, ns))
-	const vector =
-		parsed.vector ?? (shouldEmbedData ? await embedUpdatedData(parsed.data) : undefined)
 
 	// Validate vector dimension up front (Zod already enforces dim >= 1).
 	// We have to do this *before* the Lua call because the dimension cache lives
@@ -164,7 +175,7 @@ updateRoutes.post("/update/:namespace?", async (c) => {
 		return c.json({ result: { updated: result === 1 ? 1 : 0 } })
 	}
 	throw new HTTPException(409, { message: "Concurrent metadata update; retry the request" })
-})
+}
 
 async function embedUpdatedData(data: string | undefined): Promise<number[] | undefined> {
 	if (data === undefined) {

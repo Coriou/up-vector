@@ -250,7 +250,19 @@ Read and mutation safety limits:
 - Query (including `/query-data` batches), fetch, and range reserve a **64 MiB projected read budget per request** before bulk field reads. Estimates use maximum legal metadata/data sizes, JSON escaping, and vector dimensions (the maximum dimension for fetch/range). This can reject small actual responses conservatively with HTTP 400. Reduce `topK`, page/ID/batch size, or include flags; fields are never silently truncated. Filtering candidates also consume the budget.
 - A request deadline stops subsequent Redis commands, including late destructive continuations. Commands already dispatched or queued in Bun/Redis can still finish; HTTP 504 is **not rollback**. Body upload deadlines and overall concurrency limits still belong at the ingress proxy.
 - Metadata PATCH preserves JSON arrays, objects, and numbers. Concurrent metadata changes retry an atomic compare-and-write up to eight times, then return HTTP 409 for the caller to retry. A rejected oversized merge writes none of the requested fields.
-- Index/dimension caches are invalidated on Redis client replacement and automatic reconnect. Manual `FLUSHALL` or index removal on an unchanged connection still requires a process restart. Coordinate reset/rename with writers: these multi-command operations are not isolated from concurrent upserts.
+- Index/dimension caches are invalidated on Redis client replacement and automatic reconnect. Manual `FLUSHALL` or index removal on an unchanged connection still requires a process restart.
+
+### Namespace changes and recovery
+
+Run **one up-vector process per Redis database**, including during deployments. Writes wait while the process resets, deletes or renames the same namespace. A rename reserves both names. Reset-all blocks writes everywhere. A request can reach its deadline and return HTTP 504 while waiting. Reads can see partial results.
+
+If `POST /rename-namespace` stops, **retry with the same body**. Redis records progress in `_upvector_renames` before cleanup starts. A retry finishes clearing the old target if necessary. After moves begin, retries only move remaining source vectors and finish updating the registries and search index.
+
+- There is no background retry or expiry. During cleanup the source stays intact and part of the old target may remain. During moves, use `/fetch` on both names to find vectors. Namespace listings and search results may be incomplete until recovery and background indexing finish.
+- Until recovery, writes, single-namespace resets and deletions on either name return HTTP 400. Conflicting renames return `renamed: false`. Reset-all still erases **all** namespaces' vectors, including both halves.
+- If the final reply was lost, the rename may already be complete. Check the target before reusing the source name. Once the source is recreated, a rename with `deleteExisting: true` is a new request to replace the target.
+
+Before rolling back, pause writes and check `HGETALL _upvector_renames` in Redis. Each pair appears under both names. Retry each recorded rename on this version using its `namespace`, `newNamespace` and `deleteExisting`. Wait for `HLEN _upvector_renames` to return zero. Never delete the record by hand. Older versions ignore it and can erase moved vectors on retry.
 
 ## Health & Monitoring
 
