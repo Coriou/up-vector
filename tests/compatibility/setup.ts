@@ -1,4 +1,6 @@
+import { expect } from "bun:test"
 import { Index } from "@upstash/vector"
+import { eventually } from "../wait"
 
 export const TOKEN = process.env.UPVECTOR_TOKEN ?? "test-token-123"
 // Prefer UPVECTOR_TEST_URL so a single env var points the whole test suite
@@ -19,6 +21,10 @@ export function randomVector(dim = 384): number[] {
 	return Array.from({ length: dim }, () => Math.random())
 }
 
-export async function awaitIndexed(delayMs = 500): Promise<void> {
-	await new Promise((r) => setTimeout(r, delayMs))
+/** Wait until the index of a namespace holds exactly `count` vectors. */
+export async function awaitIndexed(count: number, ns = ""): Promise<void> {
+	const index = createIndex()
+	await eventually(async () => {
+		expect((await index.info()).namespaces[ns]?.vectorCount).toBe(count)
+	})
 }

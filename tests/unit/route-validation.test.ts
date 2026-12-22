@@ -1,8 +1,11 @@
 import { describe, expect, mock, test } from "bun:test"
 import type { RedisClient } from "bun"
 import { Hono } from "hono"
+import { config } from "../../src/config"
 import { ValidationError } from "../../src/errors"
 import { errorHandler } from "../../src/middleware/error-handler"
+import { timeoutMiddleware } from "../../src/middleware/timeout"
+import { guardRedisCommands } from "../../src/request-context"
 
 // Routes resolve the Redis client lazily via getClient(); register the stub
 // BEFORE the route modules load, so their `../redis` bindings pick up the mock.
@@ -12,6 +15,7 @@ let scanImpl: (cursor: string) => Promise<[string, string[]]> = async () => {
 const delCalls: string[][] = []
 const fakeRedis = {
 	hgetall: async () => ({}),
+	hkeys: async () => [],
 	hget: async () => null,
 	exists: async () => 1,
 	hmget: async () => [null, null, null],
@@ -21,17 +25,21 @@ const fakeRedis = {
 	},
 	scan: (cursor: string) => scanImpl(cursor),
 	// FT.DROPINDEX during reset: missing-index wording so dropIndex swallows it
-	// and the SCAN cap is what surfaces.
+	// and the outcome of the SCAN loop is what surfaces.
 	send: async (_command: string, _args: string[]): Promise<unknown> => {
+		if (_command === "FT._LIST") return []
 		throw new Error("Unknown index name")
 	},
 	sadd: async () => 1,
 	srem: async () => 1,
 	smembers: async (): Promise<string[]> => [],
+	sismember: async () => 1,
 }
+// Same guard as the real client: no command starts after the request deadline.
+const guardedRedis = guardRedisCommands(fakeRedis)
 
 mock.module("../../src/redis", () => ({
-	getClient: () => fakeRedis,
+	getClient: () => guardedRedis,
 	// Full export surface: these modules share the test process with files
 	// whose code statically binds other named exports from ../redis.
 	initRedis: async () => {},
@@ -49,6 +57,7 @@ const [
 	{ resetRoutes },
 	{ randomRoutes },
 	{ infoRoutes },
+	{ namespaceRoutes },
 ] = await Promise.all([
 	import("../../src/routes/delete"),
 	import("../../src/routes/fetch"),
@@ -56,6 +65,7 @@ const [
 	import("../../src/routes/reset"),
 	import("../../src/routes/random"),
 	import("../../src/routes/info"),
+	import("../../src/routes/namespaces"),
 ])
 
 // Bun's RedisClient can't be constructed in tests; the stub implements the
@@ -225,35 +235,15 @@ describe("explicit-id resource budgets", () => {
 	}
 })
 
-describe("scan iteration cap fails loudly on every path", () => {
-	// A truncated enumeration reported as success let reset/delete claim
-	// completion while matching keys survived — range already threw, these
-	// paths silently broke. (deep audit 2026-09-06, F3)
-	const endless = async (): Promise<[string, string[]]> => ["9", []]
+// Never reaches cursor "0", and never yields to a timer.
+const endless = async (): Promise<[string, string[]]> => ["9", []]
 
-	test("delete by prefix aborts with 400", async () => {
-		scanImpl = endless
-		const res = await postJson(appWith(deleteRoutes), "/delete/ns", { prefix: "a" })
-		expect(res.status).toBe(400)
-		const json = (await res.json()) as Envelope
-		expect(json.error).toContain("scanable key limit")
-	})
-
-	test("delete by filter aborts with 400", async () => {
-		scanImpl = endless
-		const res = await postJson(appWith(deleteRoutes), "/delete/ns", { filter: "x > 1" })
-		expect(res.status).toBe(400)
-	})
-
+describe("scan iteration cap fails loudly on paths that need a full enumeration", () => {
+	// A truncated enumeration reported as success would pass for a complete
+	// answer. (deep audit 2026-09-06, F3)
 	test("fetch by prefix aborts with 400", async () => {
 		scanImpl = endless
 		const res = await postJson(appWith(fetchRoutes), "/fetch/ns", { prefix: "a" })
-		expect(res.status).toBe(400)
-	})
-
-	test("namespace reset aborts with 400", async () => {
-		scanImpl = endless
-		const res = await postJson(appWith(resetRoutes), "/reset/ns", {})
 		expect(res.status).toBe(400)
 	})
 
@@ -262,6 +252,55 @@ describe("scan iteration cap fails loudly on every path", () => {
 		const res = await postJson(appWith(randomRoutes), "/random/ns", {})
 		expect(res.status).toBe(400)
 	})
+
+	test("rename aborts with 400 before it clears the target", async () => {
+		scanImpl = endless
+		delCalls.length = 0
+		const res = await postJson(appWith(namespaceRoutes), "/rename-namespace", {
+			namespace: "from",
+			newNamespace: "to",
+			deleteExisting: true,
+		})
+		expect(res.status).toBe(400)
+		const json = (await res.json()) as Envelope
+		expect(json.error).toContain("scanable key limit")
+		expect(delCalls).toEqual([])
+	})
+})
+
+describe("deletions scan until cursor 0 or the request deadline", () => {
+	// The number of rounds depends on the whole database, not on the namespace.
+	// Stopping early must never be reported as success. (deep audit 2026-09-06, F3)
+	for (const [name, routes, path, body] of [
+		["delete by prefix", deleteRoutes, "/delete/ns", { prefix: "a" }],
+		["delete by filter", deleteRoutes, "/delete/ns", { filter: "x > 1" }],
+		["namespace reset", resetRoutes, "/reset/ns", {}],
+		["delete-namespace", namespaceRoutes, "/delete-namespace/ns", {}],
+	] as const) {
+		test(`${name} succeeds only after the last of 12,000 rounds`, async () => {
+			let rounds = 0
+			scanImpl = async () => [++rounds < 12_000 ? "9" : "0", []]
+			const res = await postJson(appWith(routes), path, body)
+			expect(res.status).toBe(200)
+			expect(rounds).toBe(12_000)
+		})
+
+		test(`${name} answers 504 at the deadline when the scan never ends`, async () => {
+			const original = config.requestTimeout
+			config.requestTimeout = 50
+			scanImpl = endless
+			const app = new Hono()
+			app.onError(errorHandler)
+			app.use(timeoutMiddleware)
+			app.route("/", routes)
+			try {
+				const res = await postJson(app, path, body)
+				expect(res.status).toBe(504)
+			} finally {
+				config.requestTimeout = original
+			}
+		})
+	}
 })
 
 describe("fetch by prefix", () => {

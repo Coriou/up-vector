@@ -1,6 +1,8 @@
+import { HTTPException } from "hono/http-exception"
 import { config } from "./config"
 import { EmbeddingProviderError, ValidationError } from "./errors"
 import { log } from "./logger"
+import { assertRequestActive } from "./request-context"
 import { FLOAT32_MAX } from "./translate/vectors"
 
 export type EmbeddingProvider = {
@@ -205,6 +207,7 @@ export class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
 					deadline.settle()
 				}
 			} catch (err) {
+				if (err instanceof HTTPException) throw err
 				if (err instanceof EmbeddingProviderError) {
 					if (err.status === 504 && attempt < this.retries) {
 						await sleep(this.retryDelayMs(attempt))
@@ -232,15 +235,16 @@ export class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
 			body.dimensions = this.dimension
 		}
 
-		const init = (): RequestInit => ({
+		const init: RequestInit = {
 			method: "POST",
 			headers: this.headers(),
 			body: JSON.stringify(body),
-		})
+		}
+		assertRequestActive()
 
 		if (this.timeoutMs === 0) {
 			// Timeout disabled: no controller, nothing to arm or settle.
-			const response = await this.fetchFn(`${this.baseUrl}/embeddings`, init())
+			const response = await this.fetchFn(`${this.baseUrl}/embeddings`, init)
 			return { response, settle: () => {}, timedOut: () => false }
 		}
 
@@ -248,7 +252,7 @@ export class OpenAICompatibleEmbeddingProvider implements EmbeddingProvider {
 		const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
 		try {
 			const response = await this.fetchFn(`${this.baseUrl}/embeddings`, {
-				...init(),
+				...init,
 				signal: controller.signal,
 			})
 			// Keep the deadline armed across body reads; see RequestDeadline.

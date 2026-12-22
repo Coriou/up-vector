@@ -1,14 +1,17 @@
 import { describe, expect, mock, test } from "bun:test"
+import { HTTPException } from "hono/http-exception"
 import { config } from "../../src/config"
 import { ValidationError } from "../../src/errors"
 
 type SendFn = (command: string, args: string[]) => Promise<unknown>
 let send: SendFn
+let connected = true
 
 // createIndexInternal reaches Redis through ../redis's getClient(); stub it so
 // the "Index already exists" verification path can be driven deterministically.
 mock.module("../../src/redis", () => ({
 	getClient: () => ({
+		connected,
 		send,
 	}),
 	// Mirror the real module's remaining exports: Bun 1.4 validates statically
@@ -21,7 +24,7 @@ mock.module("../../src/redis", () => ({
 }))
 
 // Dynamic import: the module under test must bind the stubbed redis module.
-const { ensureIndex, getDetectedDimension, loadDimension } = await import(
+const { dropIndex, ensureIndex, getDetectedDimension, loadDimension } = await import(
 	"../../src/translate/index"
 )
 
@@ -104,6 +107,29 @@ test("cold dimension lookup accepts Redis metric aliases", async () => {
 	}
 })
 
+test("a cold write during an outage cannot rely on a previously cached index", async () => {
+	const ns = "offline-index"
+	send = async () => "OK"
+	await ensureIndex(ns, 3)
+	try {
+		connected = false
+		existingIndex(resp3Info(4))
+		await expect(ensureIndex(ns, 3)).rejects.toThrow(/Dimension mismatch/)
+		await expect(loadDimension(ns)).resolves.toBe(4)
+	} finally {
+		connected = true
+	}
+})
+
+test.each([503, 504] as const)("index verification preserves request error %i", async (status) => {
+	const error = new HTTPException(status)
+	send = async (command) => {
+		if (command === "FT.CREATE") throw new Error("Index already exists")
+		throw error
+	}
+	await expect(ensureIndex(`verify-${status}`, 3)).rejects.toBe(error)
+})
+
 test("old in-flight creation cannot overwrite a new Redis generation's cache", async () => {
 	const { advanceRedisGeneration } = await import("../../src/redis-generation")
 	const old = Promise.withResolvers<unknown>()
@@ -115,6 +141,40 @@ test("old in-flight creation cannot overwrite a new Redis generation's cache", a
 	old.resolve("OK")
 	await expect(pending).rejects.toThrow(/Dimension mismatch/)
 	expect(getDetectedDimension("generation-race")).toBe(4)
+})
+
+test("a cold lookup resolved in the same tick as a drop cannot suppress the next create", async () => {
+	const ns = "drop-race"
+	const info = Promise.withResolvers<unknown>()
+	const dropped = Promise.withResolvers<unknown>()
+	let creates = 0
+	send = (command) => {
+		if (command === "FT.INFO") return info.promise
+		if (command === "FT.DROPINDEX") return dropped.promise
+		if (command === "FT.CREATE") creates++
+		return Promise.resolve("OK")
+	}
+	const lookup = loadDimension(ns)
+	const drop = dropIndex(ns)
+	info.resolve(resp3Info(3))
+	dropped.resolve("OK")
+	await Promise.all([lookup, drop])
+	expect(getDetectedDimension(ns)).toBeUndefined()
+	await ensureIndex(ns, 3)
+	expect(creates).toBe(1)
+})
+
+test("a drop spanning reconnect invalidates a lookup on the new connection", async () => {
+	const { advanceRedisGeneration } = await import("../../src/redis-generation")
+	const ns = "drop-reconnect"
+	const dropped = Promise.withResolvers<unknown>()
+	send = async (command) => (command === "FT.DROPINDEX" ? dropped.promise : resp3Info(3))
+	const drop = dropIndex(ns)
+	advanceRedisGeneration()
+	expect(await loadDimension(ns)).toBe(3)
+	dropped.resolve("OK")
+	await drop
+	expect(getDetectedDimension(ns)).toBeUndefined()
 })
 
 test("coalesced creator revalidates dimensions if reconnect clears its cache", async () => {

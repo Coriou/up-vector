@@ -1,11 +1,13 @@
 import { type Context, Hono } from "hono"
 import { log } from "../logger"
+import { changeNamespaces } from "../namespace-gate"
 import { getClient } from "../redis"
 import { dropIndex } from "../translate/index"
 import {
 	deleteKeysByPattern,
 	EMBEDDING_NS_REGISTRY,
 	NS_REGISTRY,
+	RENAMES,
 	validateNamespace,
 	vectorPrefix,
 } from "../translate/keys"
@@ -16,6 +18,11 @@ const handleReset = async (c: Context) => {
 	const ns = c.req.param("namespace") ?? ""
 	validateNamespace(ns)
 	const all = c.req.query("all") !== undefined
+	await changeNamespaces(all ? [] : [ns], () => reset(ns, all))
+	return c.json({ result: "Success" })
+}
+
+async function reset(ns: string, all: boolean) {
 	const redis = getClient()
 
 	if (all) {
@@ -25,18 +32,17 @@ const handleReset = async (c: Context) => {
 		// the namespace registry with any indexes that exist as `idx:*`, then
 		// delete only those namespaces' key prefixes.
 		const namespaces = await redis.smembers(NS_REGISTRY)
+		// During a rename, moved keys may not yet be listed or indexed.
+		const pending = await redis.hkeys(RENAMES)
 
-		let allIndexes: string[] = []
-		try {
-			allIndexes = (await redis.send("FT._LIST", [])) as string[]
-		} catch {
-			// FT._LIST may not be available in older Redis versions
-		}
+		// An index can be the only trace of a namespace in an older database.
+		// Abort before deleting anything if we cannot enumerate it.
+		const allIndexes = (await redis.send("FT._LIST", [])) as string[]
 
 		const orphanNamespaces = allIndexes
 			.filter((idx) => idx.startsWith("idx:"))
 			.map((idx) => idx.slice(4))
-		const dropTargets = Array.from(new Set([...namespaces, ...orphanNamespaces]))
+		const dropTargets = Array.from(new Set([...namespaces, ...orphanNamespaces, ...pending]))
 		if (orphanNamespaces.length > 0) {
 			await redis.sadd(NS_REGISTRY, ...orphanNamespaces)
 		}
@@ -82,7 +88,7 @@ const handleReset = async (c: Context) => {
 		// does not delete them. The embedding-mode registry is cleared because
 		// up-vector lets a reset namespace be reused either through dense vectors
 		// or /upsert-data; /upsert-data re-marks the namespace when used again.
-		await redis.del(EMBEDDING_NS_REGISTRY)
+		await redis.del(EMBEDDING_NS_REGISTRY, RENAMES)
 	} else {
 		// Reset single namespace
 		await dropIndex(ns)
@@ -91,8 +97,6 @@ const handleReset = async (c: Context) => {
 		// unknown namespace remains a no-op and does not create a new namespace.
 		await redis.srem(EMBEDDING_NS_REGISTRY, ns)
 	}
-
-	return c.json({ result: "Success" })
 }
 
 resetRoutes.post("/reset/:namespace?", handleReset)

@@ -4,6 +4,7 @@ import { closeRedis, initRedis, isRedisHealthy, reinitRedis } from "./redis"
 import { app } from "./server"
 import { setShuttingDown, shuttingDown } from "./shutdown"
 import { syncIndexes } from "./translate/index"
+import { warnPendingRenames } from "./translate/keys"
 
 /** Redact credentials from a Redis URL for safe logging */
 function redactUrl(url: string): string {
@@ -38,6 +39,7 @@ async function main(): Promise<void> {
 	await initRedis()
 	log.info("connected to redis", { url: redactUrl(config.redisUrl) })
 
+	await warnPendingRenames()
 	await syncIndexes()
 	log.info("index sync complete")
 
@@ -112,6 +114,10 @@ async function main(): Promise<void> {
 		process.exit(1)
 	})
 
+	startRedisWatchdog()
+}
+
+export function startRedisWatchdog() {
 	// Redis self-heal watchdog: Bun's client never recovers once its reconnect
 	// attempts are exhausted, leaving the proxy serving 5xx forever even after
 	// Redis returns. Recreate the client once Redis has been continuously
@@ -153,7 +159,7 @@ async function main(): Promise<void> {
 			}
 		}, intervalMs)
 		// Don't let the watchdog keep the event loop alive on its own.
-		watchdog.unref()
+		return watchdog.unref()
 	}
 }
 

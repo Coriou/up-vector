@@ -15,7 +15,8 @@ describe("SDK: namespaces", () => {
 
 		await nsA.upsert({ id: "iso-1", vector: vecA })
 		await nsB.upsert({ id: "iso-2", vector: vecB })
-		await awaitIndexed()
+		await awaitIndexed(1, "ns-a")
+		await awaitIndexed(1, "ns-b")
 
 		const resultsA = await nsA.query({ vector: vecA, topK: 10 })
 		expect(resultsA.map((r) => r.id)).toContain("iso-1")

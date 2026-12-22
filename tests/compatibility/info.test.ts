@@ -11,7 +11,7 @@ describe("SDK: info", () => {
 			{ id: "info_2", vector: randomVector() },
 			{ id: "info_3", vector: randomVector() },
 		])
-		await awaitIndexed()
+		await awaitIndexed(3)
 	})
 
 	afterAll(() => index.reset({ all: true }))

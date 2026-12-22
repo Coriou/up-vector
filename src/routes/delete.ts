@@ -1,14 +1,14 @@
 import type { RedisClient } from "bun"
 import { type Context, Hono } from "hono"
+import { HTTPException } from "hono/http-exception"
 import { z } from "zod"
-import { ValidationError } from "../errors"
 import type { FilterNode } from "../filter"
 import { compileFilter, evaluate } from "../filter"
+import { writeNamespace } from "../namespace-gate"
 import { getClient } from "../redis"
 import {
 	deleteKeysByPattern,
 	escapeGlobMeta,
-	MAX_SCAN_ITERATIONS,
 	validateId,
 	validateNamespace,
 	validatePrefix,
@@ -47,6 +47,10 @@ const handleDelete = async (c: Context) => {
 	}
 	const ns = c.req.param("namespace") ?? ""
 	validateNamespace(ns)
+	return writeNamespace(ns, () => deleteVectors(c, ns, parsed))
+}
+
+async function deleteVectors(c: Context, ns: string, parsed: z.infer<typeof DeleteBody>) {
 	const redis = getClient()
 
 	// Delete by IDs
@@ -78,6 +82,20 @@ const handleDelete = async (c: Context) => {
 	return c.json({ result: { deleted: 0 } })
 }
 
+// Delete each key only if its metadata is still what the filter was evaluated
+// on. Returns the number deleted, then the keys that changed in between.
+const DELETE_UNCHANGED_LUA = `
+local reply = {0}
+for i, key in ipairs(KEYS) do
+  if (redis.call('HGET', key, 'metadata') or '') == ARGV[i] then
+    reply[1] = reply[1] + redis.call('DEL', key)
+  else
+    reply[#reply + 1] = key
+  end
+end
+return reply
+`
+
 async function deleteByFilter(
 	redis: RedisClient,
 	pattern: string,
@@ -88,56 +106,58 @@ async function deleteByFilter(
 
 	let cursor = "0"
 	let totalDeleted = 0
-	let iterations = 0
 
+	// Like deleteKeysByPattern, not capped by the size of the whole database.
 	do {
-		if (++iterations > MAX_SCAN_ITERATIONS) {
-			// Loud like range.ts: a truncated filter delete that still reports
-			// success breaks erasure guarantees. (deep audit 2026-09-06, F3)
-			throw new ValidationError(
-				`Keyspace exceeds the scanable key limit (${MAX_SCAN_ITERATIONS} SCAN iterations); filter deletion aborted`,
-			)
-		}
 		const result = await redis.scan(cursor, "MATCH", pattern, "COUNT", 100)
 		const [next, keys] = result as unknown as [string, string[]]
 
-		if (keys.length > 0) {
+		let pending = keys
+		for (let attempt = 0; pending.length > 0; attempt++) {
+			if (attempt === 8) {
+				throw new HTTPException(409, { message: "Concurrent metadata update; retry the request" })
+			}
 			// Fetch metadata for each key in parallel
-			const metadatas = await Promise.all(keys.map((key) => redis.hget(key, "metadata")))
+			const metadatas = await Promise.all(pending.map((key) => redis.hget(key, "metadata")))
+			const matches = pending
+				.map((key, i) => ({ key, metadata: metadatas[i] ?? "" }))
+				.filter(({ metadata }) => matchesFilter(ast, metadata))
+			if (matches.length === 0) break
 
-			const toDelete: string[] = []
-			for (let i = 0; i < keys.length; i++) {
-				const raw = metadatas[i]
-				// A vector with no metadata still needs to be evaluated against the
-				// filter: `HAS NOT FIELD x` should match it. Treat missing/invalid
-				// metadata as an empty object so the evaluator decides.
-				let meta: Record<string, unknown> = {}
-				if (raw) {
-					try {
-						meta = JSON.parse(raw) as Record<string, unknown>
-					} catch {
-						// Malformed metadata JSON — fall through with {}
-					}
-				}
-				try {
-					if (evaluate(ast, meta)) {
-						toDelete.push(keys[i])
-					}
-				} catch {
-					// Defensive: an evaluator failure should never abort the whole
-					// delete-by-filter — just skip this candidate.
-				}
-			}
-
-			if (toDelete.length > 0) {
-				totalDeleted += await redis.del(...toDelete)
-			}
+			const [deleted, ...changed] = (await redis.send("EVAL", [
+				DELETE_UNCHANGED_LUA,
+				String(matches.length),
+				...matches.map(({ key }) => key),
+				...matches.map(({ metadata }) => metadata),
+			])) as [number, ...string[]]
+			totalDeleted += deleted
+			// A concurrent write won: decide again from the metadata it left.
+			pending = changed
 		}
 
 		cursor = next
 	} while (cursor !== "0")
 
 	return totalDeleted
+}
+
+function matchesFilter(ast: FilterNode, raw: string): boolean {
+	// A vector with no metadata still needs to be evaluated against the
+	// filter: `HAS NOT FIELD x` should match it. Treat missing/invalid
+	// metadata as an empty object so the evaluator decides.
+	let meta: Record<string, unknown> = {}
+	try {
+		if (raw) meta = JSON.parse(raw) as Record<string, unknown>
+	} catch {
+		// Malformed metadata JSON — fall through with {}
+	}
+	try {
+		return evaluate(ast, meta)
+	} catch {
+		// Defensive: an evaluator failure should never abort the whole
+		// delete-by-filter — just skip this candidate.
+		return false
+	}
 }
 
 deleteRoutes.post("/delete/:namespace?", handleDelete)

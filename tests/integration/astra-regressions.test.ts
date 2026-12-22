@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { closeRedis, getClient, initRedis, isRedisHealthy, reinitRedis } from "../../src/redis"
-import { ensureIndex, getDetectedDimension } from "../../src/translate/index"
+import { dropIndex, ensureIndex, getDetectedDimension } from "../../src/translate/index"
 import { api } from "./setup"
 
 beforeAll(initRedis)
@@ -17,7 +17,7 @@ test("slow connected Redis is not closed by self-heal", async () => {
 }, 10000)
 
 test("new Redis client invalidates cached namespace indexes and dimensions", async () => {
-	const ns = "astra-replacement"
+	const ns = `astra-replacement-${crypto.randomUUID()}`
 	await ensureIndex(ns, 3)
 	await getClient().send("FT.DROPINDEX", [`idx:${ns}`])
 	await closeRedis()
@@ -30,7 +30,7 @@ test("new Redis client invalidates cached namespace indexes and dimensions", asy
 })
 
 test("PATCH preserves empty arrays, objects and numeric precision", async () => {
-	const ns = "astra-json-patch"
+	const ns = `astra-json-patch-${crypto.randomUUID()}`
 	try {
 		expect(
 			(
@@ -75,7 +75,7 @@ test("timed-out namespace deletion stops after its in-flight command", async () 
 	const { errorHandler } = await import("../../src/middleware/error-handler")
 	const { namespaceRoutes } = await import("../../src/routes/namespaces")
 	const originalTimeout = config.requestTimeout
-	const ns = "astra-timeout"
+	const ns = `astra-timeout-${crypto.randomUUID()}`
 	const redis = getClient()
 	const completed = Promise.withResolvers<void>()
 	const local = new Hono()
@@ -106,11 +106,12 @@ test("timed-out namespace deletion stops after its in-flight command", async () 
 		config.requestTimeout = originalTimeout
 		await redis.del(`v:${ns}:one`)
 		await redis.srem("_ns_registry", ns)
+		await dropIndex(ns)
 	}
 })
 
 test("concurrent PATCH writers preserve each other's disjoint changes", async () => {
-	const ns = "astra-patch-concurrency"
+	const ns = `astra-patch-concurrency-${crypto.randomUUID()}`
 	try {
 		await api("POST", `/upsert/${ns}`, { id: "one", vector: [1, 0, 0], metadata: { base: [] } })
 		const responses = await Promise.all(
@@ -140,7 +141,7 @@ test("automatic reconnect also invalidates index caches", async () => {
 	const { RedisClient } = await import("bun")
 	const { config } = await import("../../src/config")
 	const control = new RedisClient(config.redisUrl)
-	const ns = "astra-reconnect"
+	const ns = `astra-reconnect-${crypto.randomUUID()}`
 	try {
 		await ensureIndex(ns, 3)
 		const redis = getClient()
@@ -165,7 +166,7 @@ test("PATCH contention exhausts retries without partially writing vector or data
 	const { updateRoutes } = await import("../../src/routes/update")
 	const redis = getClient()
 	const originalSend = redis.send
-	const ns = "astra-patch-conflict"
+	const ns = `astra-patch-conflict-${crypto.randomUUID()}`
 	const key = `v:${ns}:one`
 	let competingWrites = 0
 	try {

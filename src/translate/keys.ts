@@ -1,9 +1,34 @@
 import { ValidationError } from "../errors"
+import { log } from "../logger"
 import { getClient } from "../redis"
 
 export const NS_REGISTRY = "_ns_registry"
 export const EMBEDDING_NS_REGISTRY = "_embedding_ns_registry"
+export const RENAMES = "_upvector_renames"
 export const MAX_SCAN_ITERATIONS = 10_000
+
+export async function warnPendingRenames(): Promise<void> {
+	try {
+		const reservedNames = await getClient().hlen(RENAMES)
+		if (reservedNames)
+			log.warn("Unfinished namespace renames at startup", { reservedNames, registry: RENAMES })
+	} catch {
+		log.warn("Could not check for unfinished namespace renames at startup", { registry: RENAMES })
+	}
+}
+
+// Neither side can accept a new write safely while a rename is unfinished:
+// cleanup could erase it, a move could overwrite it, or it could reuse an id
+// already moved. Never expire the record on a timer.
+export async function assertWritable(ns: string): Promise<void> {
+	const record = ns && (await getClient().hget(RENAMES, ns))
+	if (!record) return
+	const { namespace, newNamespace, deleteExisting } = JSON.parse(record)
+	const body = JSON.stringify({ namespace, newNamespace, deleteExisting })
+	throw new ValidationError(
+		`Unfinished namespace rename. To resume, POST /rename-namespace with ${body}`,
+	)
+}
 
 const MAX_NAMESPACE_LENGTH = 256
 const MAX_ID_LENGTH = 1024
@@ -103,25 +128,14 @@ export async function deleteKeysByPattern(pattern: string): Promise<number> {
 	// serialized as strings; converting to Number() risks precision loss above 2^53.
 	let cursor = "0"
 	let totalDeleted = 0
-	const seen = new Set<string>()
-	let iterations = 0
+	// No MAX_SCAN_ITERATIONS here: SCAN walks the whole Redis database, so other
+	// applications' keys would stop a deletion halfway, on every retry. Nothing
+	// accumulates in memory, and the request deadline still ends the loop.
 	do {
-		if (++iterations > MAX_SCAN_ITERATIONS) {
-			// Fail loudly like range.ts collectScanKeys: a truncated enumeration
-			// presented as success let /reset and /delete claim completion while
-			// matching keys survived. (deep audit 2026-09-06, F3)
-			throw new ValidationError(
-				`Keyspace exceeds the scanable key limit (${MAX_SCAN_ITERATIONS} SCAN iterations); deletion aborted`,
-			)
-		}
 		const result = await redis.scan(cursor, "MATCH", pattern, "COUNT", 100)
 		const [next, keys] = result as unknown as [string, string[]]
-		// SCAN can return duplicate keys across iterations — deduplicate
-		const unique = keys.filter((k) => !seen.has(k))
-		for (const k of unique) seen.add(k)
-		if (unique.length > 0) {
-			totalDeleted += await redis.del(...unique)
-		}
+		// SCAN can return a key twice; deleting it again counts for nothing.
+		if (keys.length > 0) totalDeleted += await redis.del(...keys)
 		cursor = next
 	} while (cursor !== "0")
 	return totalDeleted

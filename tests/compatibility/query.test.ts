@@ -36,7 +36,7 @@ describe("SDK: query", () => {
 				metadata: { type: "mineral", pop: 0 },
 			},
 		])
-		await awaitIndexed()
+		await awaitIndexed(5)
 	})
 
 	afterAll(() => index.reset({ all: true }))
@@ -150,7 +150,7 @@ describe("SDK: query", () => {
 		const ns = index.namespace("query-ns")
 		const vec = randomVector(DIM)
 		await ns.upsert({ id: "ns-q1", vector: vec })
-		await awaitIndexed()
+		await awaitIndexed(1, "query-ns")
 
 		const results = await ns.query({ vector: vec, topK: 5 })
 		expect(results.length).toBe(1)

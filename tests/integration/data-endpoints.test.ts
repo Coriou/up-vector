@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { api, resetAll } from "./setup"
+import { api, awaitIndexed, resetAll } from "./setup"
 
 describe("data embedding endpoints", () => {
 	beforeAll(resetAll)
@@ -18,7 +18,7 @@ describe("data embedding endpoints", () => {
 				metadata: { title: "Gamma" },
 			},
 		])
-		await new Promise((r) => setTimeout(r, 500))
+		await awaitIndexed(2, "rag")
 
 		const { data } = await api("POST", "/query-data/rag", {
 			data: "alpha beta retrieval chunk",

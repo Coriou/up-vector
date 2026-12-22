@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception"
 import { config } from "../config"
 import { ValidationError } from "../errors"
 import { log } from "../logger"
@@ -11,6 +12,9 @@ const dimensionMap = new Map<string, number>()
 // Per-index in-flight FT.CREATE — serializes concurrent first-upserts so we don't
 // fire two FT.CREATE commands and rely on the "Index already exists" catch.
 const pendingIndexCreations = new Map<string, Promise<void>>()
+// Reads can race a drop. One counter avoids retaining every dropped name.
+// An unrelated drop only costs a cache miss for an in-flight cold lookup.
+let drops = 0
 
 let cacheGeneration = redisGeneration()
 function refreshCacheGeneration(): number {
@@ -45,8 +49,11 @@ export async function loadDimension(ns: string): Promise<number | undefined> {
 	const generation = refreshCacheGeneration()
 	if (config.dimension !== undefined) return config.dimension
 	const cached = dimensionMap.get(ns)
-	if (cached !== undefined) return cached
+	// During an outage the first command will wait for a new connection.
+	// An index cached on the old connection does not tell us what it will find.
+	if (cached !== undefined && getClient().connected !== false) return cached
 
+	const before = drops
 	const info = await readIndexInfo(ns)
 	if (info === undefined) return undefined
 
@@ -59,7 +66,7 @@ export async function loadDimension(ns: string): Promise<number | undefined> {
 			config.dimension,
 			toRedisDistanceMetric(config.metric),
 		)
-		cacheIndex(ns, dim, generation)
+		if (drops === before) cacheIndex(ns, dim, generation)
 	}
 	return dim
 }
@@ -79,7 +86,7 @@ export async function readIndexInfo(ns: string): Promise<unknown> {
 export async function ensureIndex(ns: string, dimension: number): Promise<void> {
 	const generation = refreshCacheGeneration()
 	const idx = indexName(ns)
-	if (knownIndexes.has(idx)) {
+	if (knownIndexes.has(idx) && getClient().connected !== false) {
 		const cached = dimensionMap.get(ns)
 		if (cached !== undefined && cached !== dimension) {
 			throw new ValidationError(`Dimension mismatch: namespace expects ${cached}, got ${dimension}`)
@@ -146,6 +153,7 @@ async function createIndexInternal(ns: string, dimension: number, idx: string): 
 		try {
 			info = await redis.send("FT.INFO", [idx])
 		} catch (infoErr: unknown) {
+			if (infoErr instanceof HTTPException) throw infoErr
 			const detail = infoErr instanceof Error ? infoErr.message : String(infoErr)
 			throw new Error(`Existing vector index "${idx}" could not be verified via FT.INFO: ${detail}`)
 		}
@@ -181,7 +189,6 @@ function isMissingIndexError(msg: string): boolean {
 }
 
 export async function dropIndex(ns: string): Promise<void> {
-	const generation = refreshCacheGeneration()
 	const idx = indexName(ns)
 	const redis = getClient()
 
@@ -192,9 +199,10 @@ export async function dropIndex(ns: string): Promise<void> {
 		if (!isMissingIndexError(msg)) {
 			throw err
 		}
-	}
-
-	if (refreshCacheGeneration() === generation) {
+	} finally {
+		// A lost reply can still mean success. On reconnect a cold read may
+		// also have populated the new cache before the queued drop ran.
+		drops++
 		knownIndexes.delete(idx)
 		dimensionMap.delete(ns)
 	}
@@ -216,7 +224,9 @@ export async function syncIndexes(): Promise<void> {
 		// RediSearch is required — refuse to start if the module isn't loaded so we
 		// don't run with cold dimension caches and silently corrupt indexes later.
 		if (isUnknownCommandError(msg)) {
-			throw new Error("RediSearch (FT.*) is not available. up-vector requires Redis Stack.")
+			throw new Error(
+				"RediSearch (FT.*) is not available. up-vector requires Redis 8 or Redis Stack.",
+			)
 		}
 		log.warn("FT._LIST failed during sync — proceeding with empty cache", { error: msg })
 		return

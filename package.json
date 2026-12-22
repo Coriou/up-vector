@@ -1,7 +1,7 @@
 {
 	"name": "up-vector",
 	"version": "0.1.0",
-	"description": "Self-hosted Upstash Vector-compatible HTTP proxy backed by Redis Stack",
+	"description": "Self-hosted Upstash Vector-compatible HTTP proxy backed by Redis",
 	"type": "module",
 	"scripts": {
 		"dev": "bun run --watch src/index.ts",
@@ -16,14 +16,14 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"hono": "^4.13.24",
+		"hono": "^5.0.5",
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^2.6.10",
-		"@types/bun": "^1.4.5",
+		"@biomejs/biome": "^2.6.12",
+		"@types/bun": "^1.5.0",
 		"@upstash/vector": "^1.2.6",
-		"typescript": "^6.0.3"
+		"typescript": "^7.1.2"
 	},
 	"license": "MIT",
 	"author": "Ben <hello@benjsmin.com>",

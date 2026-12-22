@@ -38,6 +38,10 @@ const handleInfo = async (c: Context) => {
 			}
 		}
 	}
+	// Nothing is stored yet: report the dimension /upsert-data will use, if known.
+	if (detectedDimension === 0 && config.embeddingProvider !== "disabled") {
+		detectedDimension = config.embeddingDimension ?? 0
+	}
 
 	return c.json({
 		result: {

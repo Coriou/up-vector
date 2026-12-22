@@ -56,6 +56,7 @@ const handleTimeout: MiddlewareHandler = async (c, next) => {
 			path: c.req.path,
 			timeout_ms: config.requestTimeout,
 		})
-		return c.json({ error: "Request Timeout", status: 504 }, 504)
+		// Without this, a client still sending its body keeps the connection open.
+		return c.json({ error: "Request Timeout", status: 504 }, 504, { Connection: "close" })
 	}
 }

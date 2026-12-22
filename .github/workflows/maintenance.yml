@@ -7,7 +7,7 @@ name: Maintenance
 # Failure model:
 #   - Vulnerabilities found      -> "Security: ..." issue (security-audit job)
 #   - Canary / smoke job failed  -> "Maintenance: scheduled run failures" issue (notify job)
-# Triage guidance for each signal: docs/RUNBOOK.md
+# Triage guidance for each signal: docs/MAINTENANCE.md
 
 on:
   schedule:
@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  BUN_PIN: "1.4.5" # must match test.yml / compat.yml
+  BUN_PIN: "1.5.0" # must match test.yml / compat.yml
   REDIS_PIN: "7.4.0-v8" # must match test.yml / compat.yml / docker-compose.yml
 
 jobs:
@@ -161,11 +161,16 @@ jobs:
         run: cat up-vector.log || true
 
   canary-redis:
-    name: "Canary: Redis 8.2 (extended support)"
+    name: "Canary: ${{ matrix.image }}"
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The extended-support line and whatever is newest.
+        image: ["redis:8.2", "redis:latest"]
     services:
       redis:
-        image: redis:8.2
+        image: ${{ matrix.image }}
         ports:
           - 6379:6379
         options: >-
@@ -207,7 +212,7 @@ jobs:
           cat up-vector.log || true
           exit 1
 
-      - name: Integration + compatibility against maintained Redis 8.2
+      - name: Integration + compatibility against ${{ matrix.image }}
         run: |
           bun test tests/integration
           bun test tests/compatibility
@@ -260,7 +265,7 @@ jobs:
           gh label create automated --color EDEDED --description "Opened by automation" 2>/dev/null || true
 
           # shellcheck disable=SC2016
-          BODY=$(printf 'Scheduled maintenance run failed.\n\n**Failed jobs:** %s\n\n**Workflow run:** %s\n\nTriage guidance: `docs/RUNBOOK.md`.\n' \
+          BODY=$(printf 'Scheduled maintenance run failed.\n\n**Failed jobs:** %s\n\n**Workflow run:** %s\n\nTriage guidance: `docs/MAINTENANCE.md`.\n' \
             "$FAILED" "$RUN_URL")
 
           EXISTING=$(gh issue list --state open --label maintenance --json number,title \

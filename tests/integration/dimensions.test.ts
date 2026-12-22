@@ -4,16 +4,16 @@ import { api } from "./setup"
 // Dimension validation (src/routes/upsert.ts) was previously only exercised
 // through the embedding/data path; these cover the explicit-vector path.
 describe("dimension validation", () => {
-	const ns = "dim-mismatch-ns"
-	const batchNs = "dim-batch-ns"
+	const ns = `dim-mismatch-${crypto.randomUUID()}`
+	const batchNs = `dim-batch-${crypto.randomUUID()}`
 
 	beforeAll(async () => {
 		await api("POST", `/reset/${ns}`)
 		await api("POST", `/reset/${batchNs}`)
 	})
 	afterAll(async () => {
-		await api("POST", `/reset/${ns}`)
-		await api("POST", `/reset/${batchNs}`)
+		await api("DELETE", `/delete-namespace/${ns}`)
+		await api("DELETE", `/delete-namespace/${batchNs}`)
 	})
 
 	test("a vector whose dimension differs from the namespace → 400", async () => {

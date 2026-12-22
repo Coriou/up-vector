@@ -48,6 +48,10 @@ if (config.metricsEnabled) {
 // Auth on all remaining routes
 app.use("/*", authMiddleware)
 
+// Request timeout on business routes only. It comes before the body limit, which
+// reads a chunked upload to its end.
+app.use("/*", timeoutMiddleware)
+
 // Body size limit (configurable, default 32 MiB) — protect against memory
 // exhaustion while still allowing max-batch upserts (1000 × 1536-dim ≈ 23 MB).
 app.use(
@@ -59,9 +63,6 @@ app.use(
 		},
 	}),
 )
-
-// Request timeout on business routes only
-app.use("/*", timeoutMiddleware)
 
 // Authenticated routes
 app.route("/", upsertRoutes)

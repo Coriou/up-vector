@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { api, resetAll } from "./setup"
+import { api, awaitIndexed, resetAll } from "./setup"
 
 describe("filtered queries", () => {
 	beforeAll(async () => {
@@ -46,7 +46,7 @@ describe("filtered queries", () => {
 				},
 			},
 		])
-		await new Promise((r) => setTimeout(r, 500))
+		await awaitIndexed(4)
 	})
 
 	afterAll(resetAll)
@@ -161,7 +161,7 @@ describe("filtered queries", () => {
 			{ id: "with-meta", vector: [1, 0, 0], metadata: { color: "red" } },
 			{ id: "no-meta", vector: [0.9, 0.1, 0] },
 		])
-		await new Promise((r) => setTimeout(r, 500))
+		await awaitIndexed(2, "has-not-ns")
 
 		const { data } = await api("POST", "/query/has-not-ns", {
 			vector: [1, 0, 0],

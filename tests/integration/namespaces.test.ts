@@ -1,15 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { api, resetAll } from "./setup"
+import { api, awaitIndexed, resetAll } from "./setup"
 
 describe("namespaces", () => {
-	beforeAll(resetAll)
+	beforeAll(async () => {
+		// A previous run can leave the destination registered even after reset.
+		await api("POST", "/upsert/new-ns", { id: "previous", vector: [1, 0, 0] })
+		await resetAll()
+	})
 	afterAll(resetAll)
 
 	test("cross-namespace isolation", async () => {
 		// Upsert to default and named namespace
 		await api("POST", "/upsert", { id: "ns-1", vector: [1, 0, 0] })
 		await api("POST", "/upsert/prod", { id: "ns-2", vector: [0, 1, 0] })
-		await new Promise((r) => setTimeout(r, 500))
+		await awaitIndexed(1)
+		await awaitIndexed(1, "prod")
 
 		// Query default — should only find ns-1
 		const { data: defaultRes } = await api("POST", "/query", { vector: [1, 0, 0], topK: 10 })
@@ -60,7 +65,7 @@ describe("namespaces", () => {
 			vector: [0, 1, 0],
 			metadata: { moved: true },
 		})
-		await new Promise((r) => setTimeout(r, 500))
+		await awaitIndexed(1, "old-ns")
 
 		const { data } = await api("POST", "/rename-namespace", {
 			namespace: "old-ns",
@@ -79,6 +84,7 @@ describe("namespaces", () => {
 		})
 		expect((oldQuery as { result: unknown[] }).result).toEqual([])
 
+		await awaitIndexed(1, "new-ns")
 		const { data: newQuery } = await api("POST", "/query/new-ns", {
 			vector: [0, 1, 0],
 			topK: 10,

@@ -4,7 +4,7 @@ import { config } from "../config"
 import { ValidationError } from "../errors"
 import type { FilterNode } from "../filter"
 import { compileFilter, evaluate } from "../filter"
-import { reserveReadProjection } from "../read-budget"
+import { MAX_PROJECTED_READ_BYTES, projectedRowBytes, reserveReadProjection } from "../read-budget"
 import { getClient } from "../redis"
 import { loadDimension } from "../translate/index"
 import { indexName, parseVectorKey, validateNamespace } from "../translate/keys"
@@ -13,7 +13,6 @@ import { decodeVectorBase64, encodeVector, finiteNumber } from "../translate/vec
 import type { QueryResult } from "../types"
 
 const OVER_FETCH_FACTOR = 3
-const MAX_OVER_FETCH = 1000
 
 const MAX_TOP_K = 1000
 const MAX_VECTOR_DIM = 16384
@@ -59,7 +58,7 @@ queryRoutes.post("/query/:namespace?", async (c) => {
 	const isBatch = Array.isArray(parsed)
 	const queries = isBatch ? parsed : [parsed]
 
-	const results = await Promise.all(queries.map((q) => executeQuery(ns, q)))
+	const results = await executeQueries(ns, queries)
 
 	if (isBatch && queries.length > 1) {
 		// SDK expects { result: [[...q1Results], [...q2Results]] } for multi-query batches.
@@ -71,7 +70,37 @@ queryRoutes.post("/query/:namespace?", async (c) => {
 
 export type DenseQuery = z.infer<typeof DenseQuerySchema>
 
-export async function executeQuery(ns: string, query: DenseQuery): Promise<QueryResult[]> {
+const readsMetadata = (query: DenseQuery) => !!query.filter || query.includeMetadata
+
+/**
+ * How many nearest vectors to read for each query of a request. A filter needs
+ * a margin above topK, but the margin alone must not exceed the read budget:
+ * shrink it evenly across the batch, never below topK.
+ */
+export function candidateCounts(queries: DenseQuery[]): number[] {
+	let budget = MAX_PROJECTED_READ_BYTES
+	let filtered = 0
+	for (const query of queries) {
+		const bytes =
+			query.topK *
+			projectedRowBytes({ ...query, includeMetadata: readsMetadata(query) }, query.vector.length)
+		if (query.filter) filtered += bytes
+		else budget -= bytes
+	}
+	const factor = Math.max(1, Math.min(OVER_FETCH_FACTOR, budget / filtered))
+	return queries.map((query) => (query.filter ? Math.floor(query.topK * factor) : query.topK))
+}
+
+export function executeQueries(ns: string, queries: DenseQuery[]): Promise<QueryResult[][]> {
+	const counts = candidateCounts(queries)
+	return Promise.all(queries.map((query, i) => executeQuery(ns, query, counts[i])))
+}
+
+export async function executeQuery(
+	ns: string,
+	query: DenseQuery,
+	fetchCount = candidateCounts([query])[0],
+): Promise<QueryResult[]> {
 	const redis = getClient()
 	const idx = indexName(ns)
 
@@ -91,14 +120,9 @@ export async function executeQuery(ns: string, query: DenseQuery): Promise<Query
 		filterAst = compileFilter(query.filter)
 	}
 
-	// Calculate fetch count (over-fetch when filtering)
-	const fetchCount = query.filter
-		? Math.min(query.topK * OVER_FETCH_FACTOR, MAX_OVER_FETCH)
-		: query.topK
-
 	reserveReadProjection(
 		fetchCount,
-		{ ...query, includeMetadata: !!filterAst || query.includeMetadata },
+		{ ...query, includeMetadata: readsMetadata(query) },
 		query.vector.length,
 	)
 
@@ -124,7 +148,7 @@ export async function executeQuery(ns: string, query: DenseQuery): Promise<Query
 	// ~1GB through the RESP3 parser just to trim to topK. NOCONTENT alone is
 	// not an option: the parser reads _score from returned attributes.
 	// (deep audit 2026-09-06, F6)
-	const needsMetadata = filterAst !== undefined || query.includeMetadata
+	const needsMetadata = readsMetadata(query)
 	const returnFields = ["_score"]
 	if (needsMetadata) returnFields.push("metadata")
 	if (query.includeVectors) returnFields.push("_vec")

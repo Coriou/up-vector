@@ -1,9 +1,16 @@
 import { Hono } from "hono"
 import { z } from "zod"
 import { ValidationError } from "../errors"
+import { writeNamespace } from "../namespace-gate"
 import { getClient } from "../redis"
 import { ensureIndex, loadDimension } from "../translate/index"
-import { NS_REGISTRY, validateId, validateNamespace, vectorKey } from "../translate/keys"
+import {
+	EMBEDDING_NS_REGISTRY,
+	NS_REGISTRY,
+	validateId,
+	validateNamespace,
+	vectorKey,
+} from "../translate/keys"
 import { encodeVector, encodeVectorBase64, finiteNumber } from "../translate/vectors"
 
 // Numeric IDs that aren't finite would silently become "NaN" / "Infinity"
@@ -77,6 +84,8 @@ if ARGV[6] == '1' then
 else
   redis.call('HDEL', KEYS[1], 'data')
 end
+redis.call('SADD', KEYS[2], ARGV[8])
+if KEYS[3] then redis.call('SADD', KEYS[3], ARGV[8]) end
 return 1
 `
 
@@ -93,9 +102,12 @@ upsertRoutes.post("/upsert/:namespace?", async (c) => {
 
 export type DenseVectorInput = z.infer<typeof VectorSchema>
 
-export async function upsertDenseVectors(ns: string, vectors: DenseVectorInput[]): Promise<void> {
+export async function upsertDenseVectors(
+	ns: string,
+	vectors: DenseVectorInput[],
+	embedded = false,
+): Promise<void> {
 	validateNamespace(ns)
-	const redis = getClient()
 
 	// Validate dimension consistency within the batch (Zod already enforces dim >= 1)
 	const dim = vectors[0].vector.length
@@ -108,6 +120,16 @@ export async function upsertDenseVectors(ns: string, vectors: DenseVectorInput[]
 		}
 	}
 
+	await writeNamespace(ns, () => storeVectors(ns, vectors, dim, embedded))
+}
+
+async function storeVectors(
+	ns: string,
+	vectors: DenseVectorInput[],
+	dim: number,
+	embedded: boolean,
+) {
+	const redis = getClient()
 	// Validate against existing namespace dimension. loadDimension() consults the
 	// in-memory cache first and falls back to FT.INFO so we still catch mismatches
 	// after a server restart that didn't fully sync indexes.
@@ -123,17 +145,16 @@ export async function upsertDenseVectors(ns: string, vectors: DenseVectorInput[]
 	// the global error handler maps it to 400.
 	await ensureIndex(ns, dim)
 
-	// Upsert all vectors (auto-pipelined via Promise.all). The namespace registry
-	// SADD runs alongside the atomic upserts — both are independent and safe to
-	// pipeline. The Lua path is used instead of HSET + HDEL so replacement
-	// semantics do not expose stale metadata/data between commands. It also
-	// preserves the binary vec blob; redis.hset() would UTF-8 encode Buffers.
-	const writes: Promise<unknown>[] = vectors.map((v) => {
+	// A batch can stop between rows. Register each row in the same Redis
+	// command that stores it so even a partial batch keeps its embedding mode.
+	const registries = embedded ? [NS_REGISTRY, EMBEDDING_NS_REGISTRY] : [NS_REGISTRY]
+	const writes: Promise<unknown>[] = vectors.map(async (v) => {
 		const key = vectorKey(ns, v.id)
 		const args: (string | Buffer)[] = [
 			UPSERT_DENSE_LUA,
-			"1",
+			String(1 + registries.length),
 			key,
+			...registries,
 			v.id,
 			encodeVector(v.vector),
 			encodeVectorBase64(v.vector),
@@ -141,9 +162,15 @@ export async function upsertDenseVectors(ns: string, vectors: DenseVectorInput[]
 			v.metadata !== undefined ? JSON.stringify(v.metadata) : "",
 			v.data !== undefined ? "1" : "0",
 			v.data ?? "",
+			ns,
 		]
 		return redis.send("EVAL", args as string[])
 	})
-	writes.push(redis.sadd(NS_REGISTRY, ns))
-	await Promise.all(writes)
+	try {
+		await Promise.all(writes)
+	} catch (error) {
+		// Even a synchronous deadline error can leave earlier writes in flight.
+		await Promise.allSettled(writes)
+		throw error
+	}
 }
