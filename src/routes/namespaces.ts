@@ -1,6 +1,7 @@
 import { type Context, Hono } from "hono"
 import { z } from "zod"
 import { ValidationError } from "../errors"
+import { log } from "../logger"
 import { changeNamespaces } from "../namespace-gate"
 import { getClient } from "../redis"
 import { dropIndex, ensureIndex, loadDimension, readIndexInfo } from "../translate/index"
@@ -107,13 +108,33 @@ async function rename(request: Rename): Promise<boolean> {
 		if (!deleteExisting && (await namespaceExists(to))) return false
 	}
 
-	// Re-enumerate on every attempt. A lost reply can mean the move succeeded.
-	const sourceKeys = await scanKeys(`${vectorPrefix(from)}*`)
-	if (!record) {
-		const dimension = (await loadDimension(from)) ?? (await inferDimensionFromKeys(sourceKeys))
-		record = { ...request, dimension, clearing: deleteExisting }
-		await saveRename(record)
+	try {
+		// Re-enumerate on every attempt. A lost reply can mean the move succeeded.
+		const sourceKeys = await scanKeys(`${vectorPrefix(from)}*`)
+		if (!record) {
+			const dimension = (await loadDimension(from)) ?? (await inferDimensionFromKeys(sourceKeys))
+			record = { ...request, dimension, clearing: deleteExisting }
+			await saveRename(record)
+		}
+		await finishRename(record, sourceKeys)
+		return true
+	} catch (error) {
+		// HSET or HDEL may have succeeded despite a lost reply. Don't issue
+		// another command to check after the request deadline.
+		if (record) {
+			log.warn(`Namespace rename interrupted. Check ${RENAMES} before retrying`, {
+				namespace: from,
+				newNamespace: to,
+				deleteExisting: record.deleteExisting,
+			})
+		}
+		throw error
 	}
+}
+
+async function finishRename(record: Pending, sourceKeys: string[]) {
+	const { namespace: from, newNamespace: to } = record
+	const redis = getClient()
 	if (record.clearing) {
 		await dropIndex(to)
 		await deleteKeysByPattern(`${vectorPrefix(to)}*`)
@@ -137,7 +158,6 @@ async function rename(request: Rename): Promise<boolean> {
 	if (record.dimension !== undefined) await ensureIndex(to, record.dimension)
 	await redis.srem(NS_REGISTRY, from)
 	await redis.hdel(RENAMES, from, to)
-	return true
 }
 
 async function namespaceExists(ns: string): Promise<boolean> {

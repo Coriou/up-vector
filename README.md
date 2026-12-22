@@ -256,11 +256,14 @@ Read and mutation safety limits:
 
 Run **one up-vector process per Redis database**, including during deployments. Writes wait while the process resets, deletes or renames the same namespace. A rename reserves both names. Reset-all blocks writes everywhere. A request can reach its deadline and return HTTP 504 while waiting. Reads can see partial results.
 
-If `POST /rename-namespace` stops, **retry with the same body**. Redis records progress in `_upvector_renames` before cleanup starts. A retry finishes clearing the old target if necessary. After moves begin, retries only move remaining source vectors and finish updating the registries and search index.
+**Only retry automatically if the rename started on this version and no writer can reuse the source name.** Pause writes to both names and drain queued writes before the first attempt. A timeout can hide a completed rename. Even one waiting upsert can then recreate the source. Repeating `POST /rename-namespace` with `deleteExisting: true` would replace the entire target with those new vectors.
 
-- There is no background retry or expiry. During cleanup the source stays intact and part of the old target may remain. During moves, use `/fetch` on both names to find vectors. Namespace listings and search results may be incomplete until recovery and background indexing finish.
-- Until recovery, writes, single-namespace resets and deletions on either name return HTTP 400. Conflicting renames return `renamed: false`. Reset-all still erases **all** namespaces' vectors, including both halves.
-- If the final reply was lost, the rename may already be complete. Check the target before reusing the source name. Once the source is recreated, a rename with `deleteExisting: true` is a new request to replace the target.
+If writes were possible, pause them and check both names and `HGETALL _upvector_renames` before retrying. **Resume a recorded rename with its original body.** If the record is gone, verify the target first. If the source existed before the first attempt, is now gone and no other operation changed either name, `renamed: false` on retry means the first request finished. Other causes of `false` include a missing source, an existing target without permission to replace it, or a conflicting rename.
+
+- There is no background retry or expiry. During target cleanup the source stays intact. Once moves start, retries skip cleanup. **Search returns nothing on either name** from the source index drop until the target index is created. Use `/fetch` on both names by ID. Listings can be incomplete, and background indexing takes time.
+- While a record remains, writes, single-namespace resets and deletions on either name return HTTP 400 with the original rename body. The server logs a warning on interruption and at startup if records remain. Reset-all erases **all** namespaces' vectors, including both halves.
+- Renames interrupted on older versions have no record. Check for `v:<namespace>:*` keys whose namespace is missing from `_ns_registry`. Reconcile both halves before retrying. Replacement can erase vectors already moved.
+- If a retry hits the 10,000-iteration scan limit, pause writes and back up Redis. Let unrelated keys expire or move unrelated workloads to another database, then retry once the scan fits. If you cannot reduce the key count safely, there is no safe API override.
 
 Before rolling back, pause writes and check `HGETALL _upvector_renames` in Redis. Each pair appears under both names. Retry each recorded rename on this version using its `namespace`, `newNamespace` and `deleteExisting`. Wait for `HLEN _upvector_renames` to return zero. Never delete the record by hand. Older versions ignore it and can erase moved vectors on retry.
 

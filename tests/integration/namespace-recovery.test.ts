@@ -1,5 +1,7 @@
-import { afterAll, afterEach, beforeAll, expect, mock, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test"
 import { config } from "../../src/config"
+import { getEmbeddingProvider } from "../../src/embedding"
+import { log } from "../../src/logger"
 import { HEADERS, resetAll } from "./setup"
 
 // Interpose only at the Redis command boundary. Keep the real client, request
@@ -25,6 +27,8 @@ mock.module("../../src/redis", () => ({
 		}),
 }))
 const { app } = await import("../../src/server")
+const { changeNamespaces } = await import("../../src/namespace-gate")
+const { warnPendingRenames } = await import("../../src/translate/keys")
 const { dropIndex, loadDimension } = await import("../../src/translate/index")
 const a = "resume-source"
 const b = "resume-target"
@@ -138,10 +142,46 @@ test("retry finishes clearing an old target before moving any source key", async
 	}
 	expect((await rename()).status).toBe(500)
 	intercept = undefined
-	expect((await post(`/upsert/${b}`, { id: "new", vector })).status).toBe(400)
+	const blocked = await post(`/upsert/${b}`, { id: "new", vector })
+	expect(blocked.status).toBe(400)
+	expect(await blocked.json()).toMatchObject({
+		error: expect.stringContaining(
+			JSON.stringify({ namespace: a, newNamespace: b, deleteExisting: true }),
+		),
+	})
 	expect(await (await rename(false)).json()).toEqual({ result: { renamed: false } })
 	await resume()
 	expect(await result(`/fetch/${b}`, { ids: ["obsolete", "old"] })).toEqual([null, null])
+})
+
+test("unfinished moves warn on interruption and startup and identify the retry on both names", async () => {
+	await seed()
+	const body = { namespace: a, newNamespace: b, deleteExisting: false }
+	const warn = spyOn(log, "warn")
+	try {
+		await interrupt(1, false)
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("rename interrupted"), body)
+		await warnPendingRenames()
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("at startup"), {
+			reservedNames: 2,
+			registry: "_upvector_renames",
+		})
+		for (const ns of [a, b]) {
+			expect(await result(`/query/${ns}`, { vector })).toEqual([])
+			const blocked = await post(`/reset/${ns}`)
+			expect(blocked.status).toBe(400)
+			expect(await blocked.json()).toEqual({
+				error: expect.stringContaining(`POST /rename-namespace with ${JSON.stringify(body)}`),
+				status: 400,
+			})
+		}
+		warn.mockClear()
+		await resume(false)
+		await warnPendingRenames()
+		expect(warn).not.toHaveBeenCalled()
+	} finally {
+		warn.mockRestore()
+	}
 })
 
 test("retry recovers a move whose Redis reply arrived after HTTP 504", async () => {
@@ -216,6 +256,12 @@ test("pending moves protect both names against new writes and conflicting rename
 	await seed(b, ["new"])
 })
 
+test("a configured dimension still permits renaming to a fresh name without replacement", async () => {
+	config.dimension = 3
+	await seed()
+	await resume(false)
+})
+
 test("a lost final reply with a configured dimension cannot trigger fresh cleanup", async () => {
 	config.dimension = 3
 	await seed()
@@ -268,6 +314,10 @@ function hold(match: (cmd: Command) => boolean) {
 	}
 	return { entered: entered.promise, release: release.resolve }
 }
+
+test("a duplicate namespace in an exclusive request cannot wait on itself", async () => {
+	await expect(changeNamespaces([a, a], async () => "done")).resolves.toBe("done")
+})
 
 test("opposite renames and a late write finish in arrival order", async () => {
 	await seed()
@@ -359,6 +409,32 @@ test("reset all waits for the embedding mark and excludes new namespaces", async
 	await verify(c, ["live"])
 })
 
+test("an update discards a pending embedding after reset switches the same ID to dense mode", async () => {
+	const id = "shared"
+	await result(`/upsert-data/${a}`, { id, data: "original" })
+	const entered = Promise.withResolvers<void>()
+	const release = Promise.withResolvers<void>()
+	const embed = spyOn(getEmbeddingProvider(), "embedMany").mockImplementation(async () => {
+		entered.resolve()
+		await release.promise
+		return [[1, 0, 0, 0, 0, 0, 0, 0]]
+	})
+	const dense = [0, 1, 0, 0, 0, 0, 0, 0]
+	const update = post(`/update/${a}`, { id, data: "changed" })
+	try {
+		await entered.promise
+		await result(`/reset/${a}`)
+		await result(`/upsert/${a}`, { id, vector: dense })
+	} finally {
+		release.resolve()
+		embed.mockRestore()
+	}
+	expect((await update).status).toBe(200)
+	expect(
+		await result(`/fetch/${a}`, { ids: [id], includeVectors: true, includeData: true }),
+	).toEqual([{ id, vector: dense, data: "changed" }])
+})
+
 test("an upsert during namespace deletion stays listed and searchable", async () => {
 	await seed()
 	const gate = hold(
@@ -392,7 +468,7 @@ test("reset during an upsert cannot strand the new hash without its index", asyn
 	}
 	await write
 	expect((await reset).status).toBe(200)
-	if (await real.getClient().exists(`v:${a}:new`)) await verify(a, ["new"])
+	expect(await real.getClient().exists(`v:${a}:new`)).toBe(false)
 })
 
 test("a timed-out deletion releases its namespace and expired waiters never write", async () => {
