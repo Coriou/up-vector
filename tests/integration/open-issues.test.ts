@@ -17,12 +17,12 @@ afterAll(async () => {
 	await resetAll()
 })
 
+async function post(path: string, body: unknown = {}) {
+	return app.request(path, { method: "POST", headers: HEADERS, body: JSON.stringify(body) })
+}
+
 async function result<T = unknown>(path: string, body: unknown = {}) {
-	const res = await app.request(path, {
-		method: "POST",
-		headers: HEADERS,
-		body: JSON.stringify(body),
-	})
+	const res = await post(path, body)
 	expect({ status: res.status, error: res.ok ? "" : await res.text() }).toEqual({
 		status: 200,
 		error: "",
@@ -136,3 +136,80 @@ for (const [operation, body] of [
 		expect(await redis.exists(`v:${ns}:one`)).toBe(false)
 	})
 }
+
+// Walks the real keyspace again and again, without ever reporting its end.
+function scanForever() {
+	const redis = getClient()
+	const scan = redis.scan
+	const state = { calls: 0, ending: false }
+	let position = "0"
+	redis.scan = (async (_cursor: string, ...options: string[]) => {
+		state.calls++
+		const [next, keys] = await Reflect.apply(scan, redis, [position, ...options])
+		position = next
+		return [state.ending && next === "0" ? "0" : "1", keys]
+	}) as typeof redis.scan
+	return {
+		state,
+		restore: () => {
+			redis.scan = scan
+		},
+	}
+}
+
+for (const [operation, body] of [
+	["reset", {}],
+	["delete-namespace", {}],
+	["delete", { prefix: "o" }],
+	["delete", { filter: "HAS NOT FIELD kind" }],
+] as const) {
+	test(`${operation} ${JSON.stringify(body)} stops scanning at the deadline and frees its namespace`, async () => {
+		const ns = `deadline-${operation}-${Object.keys(body)}`
+		await result(`/upsert/${ns}`, { id: "one", vector: [1, 0, 0] })
+		const { requestTimeout } = config
+		const { state, restore } = scanForever()
+		try {
+			config.requestTimeout = 200
+			expect((await post(`/${operation}/${ns}`, body)).status).toBe(504)
+			config.requestTimeout = requestTimeout
+			const calls = state.calls
+			expect(calls).toBeGreaterThan(1)
+			await Bun.sleep(100)
+			expect(state.calls).toBe(calls)
+			await result(`/upsert/${ns}`, { id: "after", vector: [1, 0, 0] })
+			expect(await getClient().exists(`v:${ns}:after`)).toBe(true)
+		} finally {
+			config.requestTimeout = requestTimeout
+			restore()
+		}
+	})
+}
+
+test("without a request timeout, an endless deletion blocks writes to its own namespace only", async () => {
+	const ns = "no-deadline"
+	await result(`/upsert/${ns}`, { id: "one", vector: [1, 0, 0] })
+	const { requestTimeout } = config
+	const { state, restore } = scanForever()
+	config.requestTimeout = 0
+	let written = false
+	try {
+		const deletion = post(`/reset/${ns}`)
+		await eventually(async () => expect(state.calls).toBeGreaterThan(1))
+		const write = post(`/upsert/${ns}`, { id: "after", vector: [1, 0, 0] }).then((res) => {
+			written = true
+			return res
+		})
+		await result(`/upsert/${ns}-other`, { id: "one", vector: [1, 0, 0] })
+		const calls = state.calls
+		await Bun.sleep(100)
+		expect(state.calls).toBeGreaterThan(calls)
+		expect(written).toBe(false)
+		state.ending = true
+		expect((await deletion).status).toBe(200)
+		expect((await write).status).toBe(200)
+	} finally {
+		state.ending = true
+		config.requestTimeout = requestTimeout
+		restore()
+	}
+})
