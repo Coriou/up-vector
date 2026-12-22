@@ -15,13 +15,13 @@ git clone https://github.com/Coriou/up-vector.git
 cd up-vector
 cp .env.example .env
 # Set UPVECTOR_TOKEN in .env to a unique secret (e.g. openssl rand -hex 32).
-# For a NEW installation on Redis 8.2, also set this in .env (Linux/macOS):
+# For a NEW installation on Redis 8.12, also set this in .env (Linux/macOS):
 # COMPOSE_FILE=docker-compose.yml:docker-compose.redis8.yml
 
 docker compose up -d
 ```
 
-The Redis 8 override uses a separate data volume. **Existing deployments** should follow the [migration runbook](docs/RUNBOOK.md#moving-from-redis-stack-to-redis-82) before enabling it. The base Compose file still selects the original Stack volume.
+The Redis 8 override uses a separate data volume. **Existing deployments** should follow the [migration runbook](docs/RUNBOOK.md#moving-from-redis-stack-to-redis-8) before enabling it. If you already use the override on Redis 8.2, [back up first](docs/RUNBOOK.md#updating-the-redis-8-override): Redis 8.12 upgrades that volume when it starts. The base Compose file still selects the original Stack volume.
 
 The stack intentionally publishes **no host port** (`expose` only), so platform proxies
 like [Coolify](https://coolify.io) can join the Docker network and front the service directly.
@@ -322,7 +322,7 @@ Exposes `http_requests_total{method,status}`, `http_request_duration_seconds` hi
 ```
 
 - **Runtime:** [Bun](https://bun.sh) — native TypeScript, fastest JS runtime
-- **HTTP:** [Hono](https://hono.dev) v4 — lightweight, fast
+- **HTTP:** [Hono](https://hono.dev) v5 — lightweight, fast
 - **Redis:** Bun.redis (native, zero-dep) — `send()` for raw `FT.*` RediSearch commands
 - **Validation:** [Zod](https://zod.dev) v4 — request body validation
 - **Lint/format:** [Biome](https://biomejs.dev) v2 — fast formatter and static checks
@@ -388,7 +388,7 @@ Both services can share the same Redis Stack instance — up-redis handles stand
 ```yaml
 services:
   redis-stack:
-    image: redis:8.2.13
+    image: redis:8.12.2
 
   up-redis:
     image: ghcr.io/coriou/up-redis:latest

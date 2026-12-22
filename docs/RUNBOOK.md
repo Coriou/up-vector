@@ -27,9 +27,9 @@ for backend versions, migration rehearsal, checks and limitations. The
 
 | Mechanism | When | Watches | Failure signal |
 |---|---|---|---|
-| `test.yml` | every PR and code pushes to main | Bun 1.4.5 with Redis Stack `7.4.0-v8` and Redis `8.2.13` | red CI on the PR |
+| `test.yml` | every PR and code pushes to main | Bun 1.4.5 with Redis Stack `7.4.0-v8`, Redis `8.2.13` and Redis `8.12.2`, plus data upgrades to `8.12.2` | red CI on the PR |
 | `compat.yml` | Mon 09:00 UTC | `@upstash/vector@latest` against us | issue labeled `sdk-compat` |
-| `maintenance.yml` | Mon 09:30 UTC | npm advisory DB, `bun@latest`, `redis:8.2`, Docker artifact | issues labeled `security` / `maintenance` |
+| `maintenance.yml` | Mon 09:30 UTC | npm advisory DB, `bun@latest`, `redis:8.2`, `redis:latest`, Docker artifact | issues labeled `security` / `maintenance` |
 | `dependabot.yml` | weekly | bun deps, GitHub Actions pins, Dockerfile base image, compose Redis pin | PRs labeled `dependencies` |
 
 ## Triage playbook
@@ -53,7 +53,7 @@ for backend versions, migration rehearsal, checks and limitations. The
    specific surface, document the analysis in the issue, decide mitigation.
 3. Reference point: hono advisories GHSA-8j4g-w8fx-2239, GHSA-f23p-vx2j-j53r,
    GHSA-79qm-7rj5-m7r9, GHSA-54fx-42gc-7vw4 were all resolved by 4.12.34;
-   we ship 4.13.24. The 2026-10-28 audit also resolves the six advisories
+   we ship 5.0.5. The 2026-10-28 audit also resolves the six advisories
    tracked by #44 (and earlier subsets #38/#30). The December update resolves the five Hono advisories in #52. Both PR Test and Maintenance now require a clean audit.
 
 ### `maintenance` issue (canary or smoke failed)
@@ -61,8 +61,8 @@ for backend versions, migration rehearsal, checks and limitations. The
 - **canary-bun failed** → newer Bun broke something. Hold `BUN_PIN`
   (`maintenance.yml`, `test.yml`, `compat.yml`) and the Dockerfile base tag;
   reproduce locally with `bun@latest`; bump only after a green full gate.
-- **canary-redis failed** → compare the latest `redis:8.2` patch with the pin in
-  `docker-compose.redis8.yml`. Run the full gate on the pinned backend with
+- **canary-redis failed** → the job name gives the image. Compare it with the pins in
+  `test.yml` and `docker-compose.redis8.yml`. Run the full gate on the pinned backend with
   `UPVECTOR_TEST_REDIS8=1 ./scripts/test-all.sh`. Keep the last working patch
   until the failure is understood. Test CI also exercises the legacy Stack pin.
 - **docker-smoke failed** → the artifact path users actually deploy is broken.
@@ -72,10 +72,11 @@ for backend versions, migration rehearsal, checks and limitations. The
 
 - Merge after CI green. `@upstash/vector` PRs always get individual review —
   the SDK is our compatibility contract, never batch it with tooling bumps.
-- `typescript` major updates are deliberately ignored in config (7.x hold)
-  until a dedicated migration pass.
-- Keep Redis on the 8.2 extended-support line. Update the image in `test.yml`
-  alongside `docker-compose.redis8.yml` for each patch.
+- `typescript` majors get their own review: read the release notes and check
+  that `bun run typecheck` still rejects a deliberate error.
+- The Redis override follows the latest stable release. Update `Redis latest`
+  and the upgrade checks in `test.yml` alongside `docker-compose.redis8.yml`.
+  Dependabot does not see the `Redis 8.2` row, so update its patch by hand.
 
 ## Release gate
 
@@ -97,12 +98,15 @@ Redis URL or token. Select another Bun through PATH to run the same complete gat
 as a runtime canary. The Docker smoke script uses a private network and no host
 ports, and accepts optional image and Redis tag arguments.
 
-## Moving from Redis Stack to Redis 8.2
+## Moving from Redis Stack to Redis 8
 
 Redis ended maintenance for Stack 7.4 in December 2025. The base Compose file
 keeps its existing volume mapping for installed systems. For new installations
-use the Redis 8 override in Quick Start. Redis 8.2 receives extended support
-through September 2030. [Upstream notice](https://github.com/redis-stack) ·
+use the Redis 8 override in Quick Start, which selects Redis 8.12. Standard releases like
+8.12 receive fixes until six months after the next minor release, so plan to
+keep updating. Redis 8.2 is also tested and has extended support through
+September 2030. To stay on it, set `image: redis:8.2.13` for the `redis`
+service in your own Compose override. [Upstream notice](https://github.com/redis-stack) ·
 [Redis version support](https://redis.io/docs/latest/operate/oss_and_stack/install/version-mgmt/).
 
 1. Inventory your Redis configuration, persistence mode, modules and other
@@ -126,6 +130,14 @@ through September 2030. [Upstream notice](https://github.com/redis-stack) ·
    can switch back to that untouched instance. After accepting writes,
    reconcile those writes before rollback. A Redis 8 volume is unsuitable
    for an in-place downgrade.
+
+### Updating the Redis 8 override
+
+The `redis8-data` volume is upgraded when a newer Redis first starts on it.
+Do not expect an older Redis to read it afterwards. Before pulling a version of
+`docker-compose.redis8.yml` with a newer image, export a snapshot with
+`redis-cli --rdb` and note the `/info` counts. After the restart compare the
+counts and a few queries. To go back, restore that snapshot into a new volume.
 
 ## Deep audit (the workflowz)
 

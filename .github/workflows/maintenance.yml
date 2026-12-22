@@ -161,11 +161,16 @@ jobs:
         run: cat up-vector.log || true
 
   canary-redis:
-    name: "Canary: Redis 8.2 (extended support)"
+    name: "Canary: ${{ matrix.image }}"
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The extended-support line and whatever is newest.
+        image: ["redis:8.2", "redis:latest"]
     services:
       redis:
-        image: redis:8.2
+        image: ${{ matrix.image }}
         ports:
           - 6379:6379
         options: >-
@@ -207,7 +212,7 @@ jobs:
           cat up-vector.log || true
           exit 1
 
-      - name: Integration + compatibility against maintained Redis 8.2
+      - name: Integration + compatibility against ${{ matrix.image }}
         run: |
           bun test tests/integration
           bun test tests/compatibility

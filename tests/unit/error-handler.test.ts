@@ -105,4 +105,14 @@ describe("errorHandler", () => {
 		expect(status).toBe(500)
 		expect(body.error).toBe("Internal Server Error")
 	})
+
+	test("a thrown non-Error value → 500 envelope without its content", async () => {
+		// Hono 5 wraps these and sends them here. Hono 4 let them escape app.fetch().
+		const app = makeApp(() => {
+			throw "redis://user:secret@internal"
+		})
+		const { status, body } = await asJson(await app.request("/"))
+		expect(status).toBe(500)
+		expect(body).toEqual({ error: "Internal Server Error", status: 500 } as typeof body)
+	})
 })
