@@ -1,7 +1,7 @@
 # up-vector
 
 Self-hosted, Upstash Vector-compatible HTTP proxy backed by Redis with the Search module (Redis 8 or Redis Stack).
-Drop-in replacement for `@upstash/vector` — point the SDK at your own server instead of Upstash's cloud.
+Supports the [dense subset](README.md#api-compatibility) of `@upstash/vector`. Use one process per standalone Redis database.
 
 Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, but for vectors).
 
@@ -19,15 +19,17 @@ Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, bu
 
 ## Commands
 
+Use `./scripts/test-all.sh` for local tests. **Integration and SDK tests erase vectors and namespace entries.** Direct runs need an isolated server, disposable Redis with Search and the test configuration in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ```bash
-bun install              # Install dependencies
+bun install --frozen-lockfile  # Install dependencies
 bun run dev              # Dev server with --watch
 bun run start            # Production start
 bun run build            # Bundle to dist/index.js
 ./scripts/test-all.sh    # Full isolated Redis-backed gate + build
-bun test                 # Tests only (integration and SDK tests need Redis and a running server)
 bun test tests/unit      # Unit tests only
-bun test tests/integration  # Integration tests (needs Redis with Search)
+bun test tests/integration  # Integration tests on disposable data
+bun test tests/compatibility  # SDK tests on disposable data
 bun run lint             # Biome check
 bun run lint:fix         # Biome auto-fix
 bun run format           # Biome format
@@ -37,8 +39,8 @@ bun run typecheck        # tsc --noEmit
 ### Docker
 
 ```bash
-docker compose up -d                          # Production (network-internal by design; Coolify/proxy fronts it — see README override for host access)
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up  # Dev (watch mode, debug logs)
+docker compose up -d  # Use the image, volume and host access settings in README
+docker compose -p up-vector-dev -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.redis8.yml up -d redis
 ```
 
 ## Code Style
@@ -61,7 +63,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up  # Dev (watch 
 - **Response envelope:** `{ "result": <data> }` on success, `{ "error": "<msg>", "status": <code> }` on error
 - **Auth:** Bearer token via `Authorization` header, validated against `UPVECTOR_TOKEN` env var
 - **Namespaces:** Isolated via Redis key prefixes (`v:{ns}:{id}`) and per-namespace indexes (`idx:{ns}`)
-- **Lazy index creation:** `FT.CREATE` runs on first upsert per namespace, not at startup
+- **Indexes:** Created on first upsert and rebuilt on rename. Startup reads existing indexes.
 - **Metadata filtering (v1):** App-level — over-fetch from Redis, filter in JS, trim to topK
 - **Vector serialization:** `number[]` (JSON) <-> `Float32Array` buffer (Redis, little-endian)
 - **Score normalization:** Raw Redis distances converted to Upstash 0-1 range per metric
@@ -96,7 +98,7 @@ src/
   namespace-gate.ts     # Makes writes wait for namespace reset/delete/rename
   read-budget.ts        # 64 MiB projected read budget
   redis-generation.ts   # Invalidates caches when the Redis client changes
-  request-context.ts    # Request deadline; makes commands wait for Redis until it
+  request-context.ts    # Deadline and Redis connection checks before dispatch
   middleware/
     auth.ts             # Bearer token validation
     error-handler.ts    # Global error -> Upstash error envelope
@@ -113,7 +115,7 @@ src/
     fetch.ts            # GET|POST /fetch[/{ns}]
     delete.ts           # POST|DELETE /delete[/{ns}]
     update.ts           # POST /update[/{ns}]
-    range.ts            # POST /range[/{ns}]
+    range.ts            # GET|POST /range[/{ns}]
     reset.ts            # POST|DELETE /reset[/{ns}]
     info.ts             # GET|POST /info
     namespaces.ts       # list-namespaces, delete-namespace, rename-namespace
@@ -164,9 +166,9 @@ All prefixed `UPVECTOR_`:
 
 ## Implementation Status
 
-Phases 1-6 complete. Dense-vector CRUD + query + filtering + namespaces + production hardening + provider-backed `/upsert-data`/`/query-data`.
+See the [changelog](CHANGELOG.md) and [namespace recovery instructions](README.md#namespace-changes-and-recovery).
 Maintenance, audits and settled limits: [guide](docs/MAINTENANCE.md) and [project annex](docs/MAINTENANCE-ANNEX.md).
-Latest adversarial review: [`docs/audits/2026-10-28-astra-audit.md`](docs/audits/2026-10-28-astra-audit.md). Reads have a conservative 64 MiB projection budget; request deadlines prevent later Redis dispatch but cannot roll back issued commands. PATCH uses bounded compare-and-write retries (409 on contention).
+See the [audit archive](docs/audits/). Reads have a conservative 64 MiB projection budget; request deadlines prevent later Redis dispatch but cannot roll back issued commands. PATCH uses bounded compare-and-write retries (409 on contention).
 Production hardening includes structured JSON logging, graceful shutdown, health probes, request timeouts, Prometheus metrics (optional scrape token), body limits, binary vector round-trip protection, Redis client self-heal, and process-level error handlers.
 `PLAN.md` is the original plan, kept as history.
 

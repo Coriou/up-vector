@@ -28,18 +28,19 @@ Paths start in `src/`. Audit patches affecting access, provider calls, writes, s
 - Require `test.yml` on PRs and deployments. Pushes are path-filtered. Its checks are `Unit Tests` (with audit, types and lint), `Docker artifact smoke`
   (with data upgrades) and `Integration + Compatibility (…)` for `Redis Stack`, `Redis 8.2` and `Redis latest`.
 - Mondays UTC, `compat.yml` at 09:00 tests the latest SDK on Stack. At 09:30 `maintenance.yml` runs `bun audit`, Bun and Redis canaries and smoke.
-  Both can post issues. Dependabot alerts and secret scanning are off. No code scanning results. Recheck settings each Sweep.
+  Both can post issues. Verify which alerts and scans are enabled during each Sweep.
 - Use the [Stack migration guide](RUNBOOK.md#moving-from-redis-stack-to-redis-8) for rehearsal and rollback. The override uses a separate volume,
   which a newer Redis [upgrades one way](RUNBOOK.md#updating-the-redis-8-override).
   For standalone RDB use `redis-cli --rdb <file>` on the backend. Require 200 and `"redis":"connected"` at `GET /health`. Docker’s `/` skips Redis.
 - With `Authorization: Bearer <token>`, compare `GET /info` namespace counts, dimension and metric. For empty data check counts and configuration.
   Repeat `POST /fetch` with `ids` and `includeVectors: true`, then `POST /query` with a known `vector` and `topK`. Check values and hits.
   Append `/<namespace>` for each populated non-default namespace. See [past decisions](audits/).
-- Before a deployment that changes this code or rolls it back, check `HLEN _upvector_renames`. See [recovery](../README.md#namespace-changes-and-recovery).
-- Documented limits are settled. See [known limits](../README.md#known-limits) and the unsupported rows under [compatibility](../README.md#api-compatibility).
+- Drain writers and check `HLEN _upvector_renames` before replacing a process. Never overlap two instances on the same database. See [recovery](../README.md#namespace-changes-and-recovery).
+- Review the [known limits](../README.md#known-limits) and the unsupported rows under [compatibility](../README.md#api-compatibility).
 
 ## Manual GHCR publication
 
 Require the latest `main` run of each of `test.yml`, `compat.yml` and `maintenance.yml` to succeed on the watched SHA.
 Run `gh workflow run publish.yml --ref main`. It builds and smoke-tests amd64 only, rechecks the gates and pushes `sha-<full-SHA>`
-then `latest`, without a Git tag. Check visibility. Save the summary digest even on partial failure. Roll back by digest.
+then `latest`, without a Git tag. Check package visibility and save the digest from the run summary, even if the second push fails.
+Use `ghcr.io/coriou/up-vector@sha256:<digest>` to deploy or roll back to a specific build. Follow the rename recovery steps first.

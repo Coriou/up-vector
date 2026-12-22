@@ -1,37 +1,51 @@
 # Contributing to up-vector
 
-## Development Setup
+## Development setup
 
-1. Install [Bun](https://bun.sh) 1.5.0 to match CI
-2. Set `UPVECTOR_TOKEN=test` in a local `.env` and start Redis: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up redis -d`
-3. `bun install`
-4. `UPVECTOR_TOKEN=test bun run dev`
+Install [Bun](https://bun.sh) 1.5.0 to match CI. In a separate development checkout, run `bun install --frozen-lockfile`.
 
-## Running Tests
+## Running tests
 
-Three test tiers — all must pass before merge:
+**Use disposable data.** The integration and SDK suites reset all namespaces. Some integration tests connect directly to Redis and change data, indexes or connections. Never point either the server or the tests at a database you need to keep.
 
-| Tier | Command | Needs server? |
-|------|---------|---------------|
-| Unit | `bun test tests/unit` | No |
-| Integration | `bun test tests/integration` | Yes (Redis + server) |
-| Compatibility | `bun test tests/compatibility` | Yes (Redis + server) |
-
-Or run everything at once:
+Use this script to run all three suites, type checks, lint and the build.
 
 ```bash
 ./scripts/test-all.sh
 ```
 
-The script needs Docker Compose and `lsof`. Set `UPVECTOR_TEST_REDIS8=1` to run against Redis 8.12. By default it starts Redis Stack 7.4 and up-vector. It honors `UPVECTOR_REDIS_PORT` and `UPVECTOR_PORT`; if they are unset, it chooses free local ports starting at `6379` and `8080`.
+The script needs Docker Compose and `lsof`. It starts a temporary Redis Stack 7.4 instance, or Redis 8.12 with `UPVECTOR_TEST_REDIS8=1`. It picks free ports starting at 6379 and 8080 unless you specify `UPVECTOR_REDIS_PORT` and `UPVECTOR_PORT`. It also starts up-vector with a random test token and the fake embedding provider, then removes the temporary services and volume.
 
-## SDK Compatibility Tests
+For a development server, put the following settings in a fresh local `.env`. These examples assume both default ports are free and use a local Docker engine.
 
-The tests in `tests/compatibility/` use the **real `@upstash/vector` SDK** as a client against up-vector. These are the most important tests — they guarantee that actual SDK users won't hit breaking changes.
+```dotenv
+UPVECTOR_TOKEN=test-token-123
+UPVECTOR_HOST=127.0.0.1
+UPVECTOR_TEST_URL=http://127.0.0.1:8080
+UPVECTOR_REDIS_URL=redis://127.0.0.1:6379
+UPVECTOR_EMBEDDING_PROVIDER=fake
+UPVECTOR_EMBEDDING_MODEL=fake-embedding
+UPVECTOR_EMBEDDING_DIMENSION=8
+```
 
-A weekly CI job also tests against the latest published SDK version to catch incompatibilities early.
+```bash
+docker compose -p up-vector-dev -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.redis8.yml up -d redis
+bun run dev
+```
 
-When adding a new endpoint or changing response shapes, **add or update compatibility tests first**.
+In a second terminal in the same checkout, run the suites separately.
+
+| Tier | Command | Requires the development server and Redis |
+|---|---|---|
+| Unit | `bun test tests/unit` | No |
+| Integration | `bun test tests/integration` | Yes |
+| SDK compatibility | `bun test tests/compatibility` | Yes |
+
+Stop the development server with Ctrl+C. Stop Redis with `docker compose -p up-vector-dev -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.redis8.yml down`. This keeps the development volume.
+
+## SDK compatibility tests
+
+The compatibility tests use the locked `@upstash/vector` SDK against up-vector. A weekly job also checks the latest published SDK. When adding an endpoint or changing response shapes, update the compatibility tests first.
 
 ## Code Style
 
