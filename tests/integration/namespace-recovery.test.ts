@@ -1,0 +1,273 @@
+import { afterAll, afterEach, beforeAll, expect, mock, test } from "bun:test"
+import { config } from "../../src/config"
+import { HEADERS } from "./setup"
+
+// Interpose only at the Redis command boundary. Keep the real client, request
+// deadline guard, cache, HTTP handlers and datastore on both sides of each stop.
+const real = { ...(await import("../../src/redis")) }
+type Command = { name: string; args: string[]; run: () => Promise<unknown> }
+let intercept: ((cmd: Command) => Promise<unknown>) | undefined
+mock.module("../../src/redis", () => ({
+	...real,
+	getClient: () =>
+		new Proxy(real.getClient(), {
+			get(client, prop) {
+				const method = Reflect.get(client, prop)
+				if (!intercept || typeof method !== "function") return method
+				return (...args: string[]) => {
+					const run = () => Reflect.apply(method, client, args) as Promise<unknown>
+					if (!intercept) return run()
+					if (prop === "send")
+						return intercept({ name: args[0], args: args[1] as unknown as string[], run })
+					return intercept({ name: String(prop).toUpperCase(), args, run })
+				}
+			},
+		}),
+}))
+const { app } = await import("../../src/server")
+const { dropIndex, loadDimension } = await import("../../src/translate/index")
+const a = "resume-source"
+const b = "resume-target"
+const c = "resume-other"
+const vector = [1, 0, 0]
+const ids = ["one", "two:2", "three"]
+const originalTimeout = config.requestTimeout
+
+beforeAll(real.initRedis)
+afterEach(async () => {
+	intercept = undefined
+	config.requestTimeout = originalTimeout
+	for (const ns of [a, b, c]) await post(`/delete-namespace/${ns}`)
+})
+afterAll(async () => {
+	await real.closeRedis()
+	mock.module("../../src/redis", () => real)
+})
+
+async function post(path: string, body: unknown = {}) {
+	return app.request(path, { method: "POST", headers: HEADERS, body: JSON.stringify(body) })
+}
+
+async function result<T = unknown>(path: string, body?: unknown) {
+	const res = await post(path, body)
+	expect(res.status).toBe(200)
+	return ((await res.json()) as { result: T }).result
+}
+
+async function seed(ns = a, names = ids) {
+	await result(
+		`/upsert/${ns}`,
+		names.map((id) => ({ id, vector })),
+	)
+}
+
+function rename(deleteExisting = true, namespace = a, newNamespace = b) {
+	return post("/rename-namespace", { namespace, newNamespace, deleteExisting })
+}
+
+function movingKey({ name, args }: Command) {
+	if (name === "RENAME") return args[0]
+	if (name === "EVAL" && args[0].includes("RENAME")) return args[2]
+}
+
+// Simulate loss of a successful reply, including the last move before the
+// source registry entry is removed. Which id SCAN returns first is immaterial.
+async function interrupt(after: number, replace = true) {
+	let moved = 0
+	intercept = async (cmd) => {
+		const reply = await cmd.run()
+		if (movingKey(cmd) && ++moved === after) throw new Error("lost move reply")
+		return reply
+	}
+	expect((await rename(replace)).status).toBe(500)
+	intercept = undefined
+	expect(moved).toBe(after)
+}
+
+async function verify(ns: string, expected: string[]) {
+	const rows = await result(`/fetch/${ns}`, { ids: expected, includeVectors: true })
+	expect(rows).toEqual(expected.map((id) => ({ id, vector })))
+	expect(await result("/list-namespaces")).toContain(ns)
+	expect(await real.getClient().send("FT.INFO", [`idx:${ns}`])).toBeDefined()
+	// FT.CREATE indexes existing hashes in the background.
+	const end = Date.now() + 2000
+	let found: string[]
+	do {
+		const matches = await result<{ id: string }[]>(`/query/${ns}`, { vector, topK: 10 })
+		found = matches.map((row) => row.id).sort()
+		if (found.length >= expected.length) break
+	} while (Date.now() < end)
+	expect(found).toEqual([...expected].sort())
+}
+
+async function resume(replace = true) {
+	const res = await rename(replace)
+	expect(res.status).toBe(200)
+	expect(await res.json()).toEqual({ result: { renamed: true } })
+	expect(await result("/list-namespaces")).not.toContain(a)
+	await verify(b, ids)
+}
+
+for (const [count, replace] of [
+	[1, true],
+	[3, true],
+	[1, false],
+] as const) {
+	test(`retry after ${count} moves, deleteExisting=${replace}, with cold caches`, async () => {
+		await seed()
+		if (replace) await seed(b, ["obsolete"])
+		await interrupt(count, replace)
+		await real.closeRedis()
+		await real.initRedis()
+		await resume(replace)
+	})
+}
+
+test("retry finishes clearing an old target before moving any source key", async () => {
+	await seed()
+	await seed(b, ["obsolete", "old"])
+	intercept = async ({ name, args, run }) => {
+		if (name === "DEL" && args[0].startsWith(`v:${b}:`)) {
+			await real.getClient().del(args[0])
+			throw new Error("stopped during target cleanup")
+		}
+		return run()
+	}
+	expect((await rename()).status).toBe(500)
+	intercept = undefined
+	await resume()
+})
+
+test("a key deleted between enumeration and its move does not split a rename", async () => {
+	await seed()
+	const missing = `v:${a}:one`
+	intercept = async (cmd) => {
+		if (movingKey(cmd) === missing) await real.getClient().del(missing)
+		return cmd.run()
+	}
+	const res = await rename()
+	expect(res.status).toBe(200)
+	expect(await res.json()).toEqual({ result: { renamed: true } })
+	await verify(b, ids.slice(1))
+})
+
+test("retry after target index creation fails still indexes the whole target", async () => {
+	await seed()
+	intercept = async ({ name, args, run }) => {
+		if (name === "FT.CREATE" && args[0] === `idx:${b}`) throw new Error("index unavailable")
+		return run()
+	}
+	expect((await rename()).status).toBe(500)
+	intercept = undefined
+	await resume()
+})
+
+test("pending moves protect both names against new writes and conflicting renames", async () => {
+	await seed()
+	await seed(c, ["other"])
+	await interrupt(1)
+	for (const ns of [a, b]) {
+		expect((await post(`/upsert/${ns}`, { id: "two:2", vector: [0, 1, 0] })).status).toBe(400)
+		expect((await post(`/update/${ns}`, { id: "one", data: "changed" })).status).toBe(400)
+		expect((await post(`/delete/${ns}`, { ids })).status).toBe(400)
+	}
+	for (const [from, to] of [
+		[a, c],
+		[c, b],
+		[b, a],
+	]) {
+		expect(await (await rename(true, from, to)).json()).toEqual({ result: { renamed: false } })
+	}
+	await resume()
+	await verify(c, ["other"])
+})
+
+function hold(match: (cmd: Command) => boolean) {
+	const entered = Promise.withResolvers<void>()
+	const release = Promise.withResolvers<void>()
+	intercept = async (cmd) => {
+		if (match(cmd)) {
+			entered.resolve()
+			await release.promise
+		}
+		return cmd.run()
+	}
+	return { entered: entered.promise, release: release.resolve }
+}
+
+test("an upsert during namespace deletion stays listed and searchable", async () => {
+	await seed()
+	const gate = hold(
+		({ name, args }) => name === "SREM" && args[0] === "_ns_registry" && args[1] === a,
+	)
+	const deletion = post(`/delete-namespace/${a}`)
+	await gate.entered
+	const write = seed(a, ["new"])
+	// A later upsert on an independent cold namespace can run to completion.
+	try {
+		await seed(c)
+	} finally {
+		gate.release()
+	}
+	expect((await deletion).status).toBe(200)
+	await write
+	await verify(a, ["new"])
+})
+
+test("reset during an upsert cannot strand the new hash without its index", async () => {
+	await seed()
+	await seed(c)
+	const gate = hold(({ name, args }) => name === "EVAL" && args[2] === `v:${a}:new`)
+	const write = seed(a, ["new"])
+	await gate.entered
+	const reset = post(`/reset/${a}`)
+	try {
+		await result(`/reset/${c}`)
+	} finally {
+		gate.release()
+	}
+	await write
+	expect((await reset).status).toBe(200)
+	if (await real.getClient().exists(`v:${a}:new`)) await verify(a, ["new"])
+})
+
+test("a timed-out deletion releases its namespace and expired waiters never write", async () => {
+	await seed()
+	config.requestTimeout = 100
+	const gate = hold(({ name }) => name === "FT.DROPINDEX")
+	const removal = post(`/delete-namespace/${a}`)
+	await gate.entered
+	try {
+		const waiter = post(`/upsert/${a}`, { id: "expired", vector })
+		expect((await removal).status).toBe(504)
+		expect((await waiter).status).toBe(504)
+	} finally {
+		gate.release()
+		config.requestTimeout = 1000
+	}
+	await seed(a, ["live"])
+	expect(await real.getClient().exists(`v:${a}:expired`)).toBe(false)
+})
+
+test("a same-tick FT.INFO reply cannot restore a dropped index to the cache", async () => {
+	await seed()
+	await real.closeRedis()
+	await real.initRedis()
+	const info = Promise.withResolvers<unknown>()
+	const dropped = Promise.withResolvers<unknown>()
+	intercept = async ({ name, run }) => {
+		const reply = await run()
+		if (name === "FT.INFO") {
+			info.resolve(reply)
+			await dropped.promise
+		}
+		if (name === "FT.DROPINDEX") dropped.resolve(reply)
+		return reply
+	}
+	const lookup = loadDimension(a)
+	await info.promise
+	await Promise.all([lookup, dropIndex(a)])
+	intercept = undefined
+	await seed(a, ["new"])
+	await verify(a, [...ids, "new"])
+})
