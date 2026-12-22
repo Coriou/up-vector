@@ -35,7 +35,7 @@ export async function initRedis(): Promise<void> {
 		enableOfflineQueue: true,
 	})
 
-	guardedClient = guardRedisCommands(client)
+	guardedClient = guardRedisCommands(client, () => client)
 	const initializedClient = client
 	client.onconnect = () => {
 		if (client === initializedClient) {
