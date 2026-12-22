@@ -64,6 +64,8 @@ jobs:
             image: redis/redis-stack-server:7.4.0-v8
           - backend: Redis 8.2
             image: redis:8.2.13
+          - backend: Redis latest
+            image: redis:8.12.2
     services:
       redis:
         image: ${{ matrix.image }}
