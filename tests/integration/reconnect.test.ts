@@ -131,6 +131,7 @@ test.each([0, 20])("reconnect with watchdog threshold %i ms", async (threshold) 
 		console.log(
 			JSON.stringify({ bun: Bun.version, threshold, control, request, writes: redis.writes }),
 		)
+		expect(request.status).toBe(503)
 		expect(redis.writes.filter((w) => w.key !== "control").map((w) => w.key)).toEqual(["fresh"])
 	} finally {
 		clearInterval(watchdog)

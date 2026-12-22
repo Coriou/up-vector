@@ -22,6 +22,11 @@ export function guardRedisCommands<T extends object>(client: T): T {
 			if (typeof value !== "function") return value
 			return (...args: unknown[]) => {
 				assertRequestActive()
+				// Bun can flush offline commands after the HTTP deadline. Keep its
+				// queue available for background work, including recovery probes.
+				if (requestContext.getStore() && "connected" in target && target.connected === false) {
+					throw new HTTPException(503, { message: "Redis unavailable" })
+				}
 				return Reflect.apply(value, target, args)
 			}
 		},
