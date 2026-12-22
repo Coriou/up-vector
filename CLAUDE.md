@@ -13,7 +13,7 @@ Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, bu
 - **Validation:** Zod v4
 - **Linting/Format:** Biome v2
 - **Testing:** `bun test` (built-in, Jest-compatible)
-- **Container:** Docker (oven/bun:1.4.5-alpine) + Redis Stack (legacy `7.4.0-v8`) or Redis `8.2.13`
+- **Container:** Docker (oven/bun:1.4.5-alpine) + Redis Stack (legacy `7.4.0-v8`) or Redis `8.12.2`
 
 **Not a Next.js/Vercel project.** Pure backend service.
 

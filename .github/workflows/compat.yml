@@ -17,7 +17,7 @@ jobs:
     services:
       redis:
         # Preserve the Redis Stack 7.4 baseline. Maintenance also runs the
-        # suites against the maintained Redis 8.2 line every week.
+        # suites against Redis 8.2 and the latest Redis every week.
         image: redis/redis-stack-server:7.4.0-v8
         ports:
           - 6379:6379

@@ -38,15 +38,13 @@ updates:
     labels:
       - "dependencies"
 
-  # Redis Stack baseline and the opt-in Redis 8.2 backend
+  # Redis Stack baseline and the opt-in latest Redis backend
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
       interval: "weekly"
-    ignore:
-      # Keep receiving patches on the 8.2 extended-support line.
-      - dependency-name: "redis"
-        versions: [">= 8.3.0"]
+    # The Redis override follows the latest stable release. Dependabot does not
+    # see the image in the test.yml matrix: update "Redis latest" there too.
     commit-message:
       prefix: "deps:"
     labels:

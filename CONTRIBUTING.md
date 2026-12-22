@@ -23,7 +23,7 @@ Or run everything at once:
 ./scripts/test-all.sh
 ```
 
-The script needs Docker Compose and `lsof`. Set `UPVECTOR_TEST_REDIS8=1` to run against Redis 8.2. By default it starts Redis Stack and up-vector automatically. It honors `UPVECTOR_REDIS_PORT` and `UPVECTOR_PORT`; if they are unset, it chooses free local ports starting at `6379` and `8080`.
+The script needs Docker Compose and `lsof`. Set `UPVECTOR_TEST_REDIS8=1` to run against Redis 8.12. By default it starts Redis Stack and up-vector automatically. It honors `UPVECTOR_REDIS_PORT` and `UPVECTOR_PORT`; if they are unset, it chooses free local ports starting at `6379` and `8080`.
 
 ## SDK Compatibility Tests
 

@@ -136,3 +136,6 @@ jobs:
           persist-credentials: false
       - run: docker build -t up-vector:smoke .
       - run: ./scripts/docker-smoke.sh up-vector:smoke 7.4.0-v8
+      # Data written on the older images must survive the move to the override's image.
+      - run: ./scripts/redis-upgrade-smoke.sh up-vector:smoke redis:8.2.13 redis:8.12.2
+      - run: ./scripts/redis-upgrade-smoke.sh up-vector:smoke redis/redis-stack-server:7.4.0-v8 redis:8.12.2
