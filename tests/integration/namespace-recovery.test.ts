@@ -441,7 +441,7 @@ test("writes to both names wait for a live rename while other namespaces progres
 
 test("reset all waits for the embedding mark and excludes new namespaces", async () => {
 	await resetAll()
-	const gate = hold(({ name, args }) => name === "SADD" && args[0] === "_embedding_ns_registry")
+	const gate = hold(({ name, args }) => name === "EVAL" && args.includes("_embedding_ns_registry"))
 	const write = post(`/upsert-data/${a}`, { id: "text", data: "example" })
 	await gate.entered
 	const reset = post("/reset?all=true")

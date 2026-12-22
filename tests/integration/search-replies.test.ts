@@ -1,17 +1,19 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { api } from "./setup"
+import { api, awaitIndexed } from "./setup"
 
 // Raw Redis Search replies and error texts that src/ depends on. Bun returns
 // them untyped, so a backend upgrade can change them without failing the build.
 const redis = new Bun.RedisClient(process.env.UPVECTOR_REDIS_URL ?? "redis://localhost:6379")
 const ns = `replies-${crypto.randomUUID().slice(0, 8)}`
 const idx = `idx:${ns}`
+const absent = `${idx}-absent`
 const vector = [1, 0, 0]
 const raw = (command: string, ...args: (string | Buffer)[]) =>
 	redis.send(command, args as string[]).catch((err: Error) => err.message)
 
 beforeAll(async () => {
 	await api("POST", `/upsert/${ns}`, { id: "a", vector, metadata: { n: 1 }, data: "text" })
+	await awaitIndexed(1, ns)
 })
 
 afterAll(async () => {
@@ -30,9 +32,9 @@ test("Redis Search replies keep the shapes and error texts up-vector reads", asy
 	)
 	const vec = ["vec", "VECTOR", "HNSW", "6", "TYPE", "FLOAT32", "DIM", "3"]
 	const errors = {
-		missingInfo: await raw("FT.INFO", "idx:absent"),
-		missingSearch: await raw("FT.SEARCH", "idx:absent", "*"),
-		missingDrop: await raw("FT.DROPINDEX", "idx:absent"),
+		missingInfo: await raw("FT.INFO", absent),
+		missingSearch: await raw("FT.SEARCH", absent, "*"),
+		missingDrop: await raw("FT.DROPINDEX", absent),
 		duplicate: await raw("FT.CREATE", idx, "SCHEMA", ...vec, "DISTANCE_METRIC", "COSINE"),
 	}
 

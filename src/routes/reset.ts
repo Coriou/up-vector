@@ -35,12 +35,9 @@ async function reset(ns: string, all: boolean) {
 		// During a rename, moved keys may not yet be listed or indexed.
 		const pending = await redis.hkeys(RENAMES)
 
-		let allIndexes: string[] = []
-		try {
-			allIndexes = (await redis.send("FT._LIST", [])) as string[]
-		} catch {
-			// FT._LIST may not be available in older Redis versions
-		}
+		// An index can be the only trace of a namespace in an older database.
+		// Abort before deleting anything if we cannot enumerate it.
+		const allIndexes = (await redis.send("FT._LIST", [])) as string[]
 
 		const orphanNamespaces = allIndexes
 			.filter((idx) => idx.startsWith("idx:"))

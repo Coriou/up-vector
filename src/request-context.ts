@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { HTTPException } from "hono/http-exception"
+import { redisGeneration } from "./redis-generation"
 
 export const requestContext = new AsyncLocalStorage<{
 	deadline: number
 	expired: boolean
+	generation?: number
 	projectedReadBytes?: number
 }>()
 
@@ -35,17 +37,28 @@ export function guardRedisCommands<T extends object>(
 			const offline = (redis: T | null) =>
 				!redis || ("connected" in redis && redis.connected === false)
 			return (...args: unknown[]) => {
-				assertRequestActive()
-				if (!requestContext.getStore() || !offline(target)) {
-					return Reflect.apply(value, target, args)
+				const request = requestContext.getStore()
+				if (!request) return Reflect.apply(value, target, args)
+				const send = (redis: T | null) => {
+					assertRequestActive()
+					// SCAN cursors and earlier checks belong to one Redis connection.
+					// Only the first command can safely wait through a reconnect.
+					const generation = redisGeneration()
+					request.generation ??= generation
+					if (request.generation !== generation || offline(redis)) {
+						throw new HTTPException(503, { message: "Redis connection changed during request" })
+					}
+					return Reflect.apply(value, redis, args)
 				}
+				const redis = current()
+				if (request.generation !== undefined || !offline(redis)) return send(redis)
+				assertRequestActive()
 				return (async () => {
 					while (offline(current())) {
 						await Bun.sleep(RECONNECT_POLL_MS)
 						assertRequestActive()
 					}
-					// Nothing may be awaited between these checks and the send.
-					return Reflect.apply(value, current(), args)
+					return send(current())
 				})()
 			}
 		},

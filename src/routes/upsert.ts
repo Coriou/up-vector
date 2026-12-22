@@ -84,6 +84,8 @@ if ARGV[6] == '1' then
 else
   redis.call('HDEL', KEYS[1], 'data')
 end
+redis.call('SADD', KEYS[2], ARGV[8])
+if KEYS[3] then redis.call('SADD', KEYS[3], ARGV[8]) end
 return 1
 `
 
@@ -118,13 +120,15 @@ export async function upsertDenseVectors(
 		}
 	}
 
-	await writeNamespace(ns, async () => {
-		await storeVectors(ns, vectors, dim)
-		if (embedded) await getClient().sadd(EMBEDDING_NS_REGISTRY, ns)
-	})
+	await writeNamespace(ns, () => storeVectors(ns, vectors, dim, embedded))
 }
 
-async function storeVectors(ns: string, vectors: DenseVectorInput[], dim: number) {
+async function storeVectors(
+	ns: string,
+	vectors: DenseVectorInput[],
+	dim: number,
+	embedded: boolean,
+) {
 	const redis = getClient()
 	// Validate against existing namespace dimension. loadDimension() consults the
 	// in-memory cache first and falls back to FT.INFO so we still catch mismatches
@@ -141,17 +145,16 @@ async function storeVectors(ns: string, vectors: DenseVectorInput[], dim: number
 	// the global error handler maps it to 400.
 	await ensureIndex(ns, dim)
 
-	// Upsert all vectors (auto-pipelined via Promise.all). The namespace registry
-	// SADD runs alongside the atomic upserts — both are independent and safe to
-	// pipeline. The Lua path is used instead of HSET + HDEL so replacement
-	// semantics do not expose stale metadata/data between commands. It also
-	// preserves the binary vec blob; redis.hset() would UTF-8 encode Buffers.
+	// A batch can stop between rows. Register each row in the same Redis
+	// command that stores it so even a partial batch keeps its embedding mode.
+	const registries = embedded ? [NS_REGISTRY, EMBEDDING_NS_REGISTRY] : [NS_REGISTRY]
 	const writes: Promise<unknown>[] = vectors.map(async (v) => {
 		const key = vectorKey(ns, v.id)
 		const args: (string | Buffer)[] = [
 			UPSERT_DENSE_LUA,
-			"1",
+			String(1 + registries.length),
 			key,
+			...registries,
 			v.id,
 			encodeVector(v.vector),
 			encodeVectorBase64(v.vector),
@@ -159,11 +162,11 @@ async function storeVectors(ns: string, vectors: DenseVectorInput[], dim: number
 			v.metadata !== undefined ? JSON.stringify(v.metadata) : "",
 			v.data !== undefined ? "1" : "0",
 			v.data ?? "",
+			ns,
 		]
 		return redis.send("EVAL", args as string[])
 	})
 	try {
-		writes.push(redis.sadd(NS_REGISTRY, ns))
 		await Promise.all(writes)
 	} catch (error) {
 		// Even a synchronous deadline error can leave earlier writes in flight.

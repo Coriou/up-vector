@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { api, awaitIndexed, resetAll } from "./setup"
 
 describe("namespaces", () => {
-	beforeAll(resetAll)
+	beforeAll(async () => {
+		// A previous run can leave the destination registered even after reset.
+		await api("POST", "/upsert/new-ns", { id: "previous", vector: [1, 0, 0] })
+		await resetAll()
+	})
 	afterAll(resetAll)
 
 	test("cross-namespace isolation", async () => {

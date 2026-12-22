@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception"
 import { config } from "../config"
 import { ValidationError } from "../errors"
 import { log } from "../logger"
@@ -48,7 +49,9 @@ export async function loadDimension(ns: string): Promise<number | undefined> {
 	const generation = refreshCacheGeneration()
 	if (config.dimension !== undefined) return config.dimension
 	const cached = dimensionMap.get(ns)
-	if (cached !== undefined) return cached
+	// During an outage the first command will wait for a new connection.
+	// An index cached on the old connection does not tell us what it will find.
+	if (cached !== undefined && getClient().connected !== false) return cached
 
 	const before = drops
 	const info = await readIndexInfo(ns)
@@ -83,7 +86,7 @@ export async function readIndexInfo(ns: string): Promise<unknown> {
 export async function ensureIndex(ns: string, dimension: number): Promise<void> {
 	const generation = refreshCacheGeneration()
 	const idx = indexName(ns)
-	if (knownIndexes.has(idx)) {
+	if (knownIndexes.has(idx) && getClient().connected !== false) {
 		const cached = dimensionMap.get(ns)
 		if (cached !== undefined && cached !== dimension) {
 			throw new ValidationError(`Dimension mismatch: namespace expects ${cached}, got ${dimension}`)
@@ -150,6 +153,7 @@ async function createIndexInternal(ns: string, dimension: number, idx: string): 
 		try {
 			info = await redis.send("FT.INFO", [idx])
 		} catch (infoErr: unknown) {
+			if (infoErr instanceof HTTPException) throw infoErr
 			const detail = infoErr instanceof Error ? infoErr.message : String(infoErr)
 			throw new Error(`Existing vector index "${idx}" could not be verified via FT.INFO: ${detail}`)
 		}

@@ -27,6 +27,7 @@ const fakeRedis = {
 	// FT.DROPINDEX during reset: missing-index wording so dropIndex swallows it
 	// and the outcome of the SCAN loop is what surfaces.
 	send: async (_command: string, _args: string[]): Promise<unknown> => {
+		if (_command === "FT._LIST") return []
 		throw new Error("Unknown index name")
 	},
 	sadd: async () => 1,
