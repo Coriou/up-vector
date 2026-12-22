@@ -10,7 +10,7 @@ export function writeNamespace<T>(ns: string, work: () => Promise<T>) {
 
 // A rename reserves both names. An empty list means reset-all.
 export function changeNamespaces<T>(names: string[], work: () => Promise<T>) {
-	return reserve(names, true, work)
+	return reserve([...new Set(names)], true, work)
 }
 
 async function reserve<T>(names: string[], exclusive: boolean, work: () => Promise<T>) {

@@ -1,4 +1,5 @@
 import { ValidationError } from "../errors"
+import { log } from "../logger"
 import { getClient } from "../redis"
 
 export const NS_REGISTRY = "_ns_registry"
@@ -6,13 +7,27 @@ export const EMBEDDING_NS_REGISTRY = "_embedding_ns_registry"
 export const RENAMES = "_upvector_renames"
 export const MAX_SCAN_ITERATIONS = 10_000
 
+export async function warnPendingRenames(): Promise<void> {
+	try {
+		const reservedNames = await getClient().hlen(RENAMES)
+		if (reservedNames)
+			log.warn("Unfinished namespace renames at startup", { reservedNames, registry: RENAMES })
+	} catch {
+		log.warn("Could not check for unfinished namespace renames at startup", { registry: RENAMES })
+	}
+}
+
 // Neither side can accept a new write safely while a rename is unfinished:
 // cleanup could erase it, a move could overwrite it, or it could reuse an id
 // already moved. Never expire the record on a timer.
 export async function assertWritable(ns: string): Promise<void> {
-	if (ns && (await getClient().hget(RENAMES, ns))) {
-		throw new ValidationError("Namespace has an unfinished rename. Retry the rename first.")
-	}
+	const record = ns && (await getClient().hget(RENAMES, ns))
+	if (!record) return
+	const { namespace, newNamespace, deleteExisting } = JSON.parse(record)
+	const body = JSON.stringify({ namespace, newNamespace, deleteExisting })
+	throw new ValidationError(
+		`Unfinished namespace rename. To resume, POST /rename-namespace with ${body}`,
+	)
 }
 
 const MAX_NAMESPACE_LENGTH = 256
