@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { api, BASE_URL, resetAll } from "./setup"
+import { eventually } from "../wait"
+import { api, awaitIndexed, BASE_URL, resetAll } from "./setup"
 
 describe("CRUD lifecycle", () => {
 	beforeAll(resetAll)
@@ -147,7 +148,6 @@ describe("CRUD lifecycle", () => {
 		const id = "vec-update-roundtrip"
 		await api("POST", "/upsert", { id, vector: [1, 0, 0] })
 		await api("POST", "/update", { id, vector: [0, 0, 1] })
-		await new Promise((r) => setTimeout(r, 500))
 
 		const { data: fetched } = await api("POST", "/fetch", {
 			ids: [id],
@@ -168,22 +168,22 @@ describe("CRUD lifecycle", () => {
 			{ id: "near-x", vector: [1, 0, 0] },
 			{ id: "near-z", vector: [0, 0, 1] },
 		])
-		await new Promise((r) => setTimeout(r, 500))
+		await awaitIndexed(2, ns)
 
 		// Move near-x's vector all the way over to z. After update, querying
 		// for [0,0,1] should return BOTH ids with score ≈ 1.
 		await api("POST", `/update/${ns}`, { id: "near-x", vector: [0, 0, 1] })
-		await new Promise((r) => setTimeout(r, 500))
-
-		const { data } = await api("POST", `/query/${ns}`, {
-			vector: [0, 0, 1],
-			topK: 2,
+		await eventually(async () => {
+			const { data } = await api("POST", `/query/${ns}`, {
+				vector: [0, 0, 1],
+				topK: 2,
+			})
+			const results = (data as { result: Array<{ id: string; score: number }> }).result
+			expect(results.length).toBe(2)
+			const byId = Object.fromEntries(results.map((r) => [r.id, r.score]))
+			expect(byId["near-x"]).toBeCloseTo(1, 2)
+			expect(byId["near-z"]).toBeCloseTo(1, 2)
 		})
-		const results = (data as { result: Array<{ id: string; score: number }> }).result
-		expect(results.length).toBe(2)
-		const byId = Object.fromEntries(results.map((r) => [r.id, r.score]))
-		expect(byId["near-x"]).toBeCloseTo(1, 2)
-		expect(byId["near-z"]).toBeCloseTo(1, 2)
 
 		await api("POST", `/reset/${ns}`)
 	})

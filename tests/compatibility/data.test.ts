@@ -23,7 +23,7 @@ describe("SDK: data embedding endpoints", () => {
 				metadata: { title: "Gamma SDK" },
 			},
 		])
-		await awaitIndexed()
+		await awaitIndexed(2)
 
 		const results = await index.query({
 			data: "alpha beta sdk chunk",
@@ -57,7 +57,7 @@ describe("SDK: data embedding endpoints", () => {
 			data: "namespaced raw text",
 			metadata: { ns: true },
 		})
-		await awaitIndexed()
+		await awaitIndexed(1, "sdk-data-ns")
 
 		const namespaced = await ns.query({
 			data: "namespaced raw text",

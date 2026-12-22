@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { api, resetAll } from "./setup"
+import { api, awaitIndexed, resetAll } from "./setup"
 
 describe("upsert + query", () => {
 	beforeAll(async () => {
@@ -11,8 +11,7 @@ describe("upsert + query", () => {
 			{ id: "d", vector: [0.9, 0.1, 0], metadata: { label: "near-x" } },
 			{ id: "e", vector: [0.5, 0.5, 0], metadata: { label: "diagonal" } },
 		])
-		// Wait for RediSearch to index
-		await new Promise((r) => setTimeout(r, 500))
+		await awaitIndexed(5)
 	})
 
 	afterAll(resetAll)

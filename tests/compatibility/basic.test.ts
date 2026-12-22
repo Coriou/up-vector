@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { createIndex } from "./setup"
+import { awaitIndexed, createIndex } from "./setup"
 
 const index = createIndex()
 
@@ -43,8 +43,7 @@ describe("@upstash/vector SDK compatibility", () => {
 	})
 
 	test("query returns scored results", async () => {
-		// Wait for indexing
-		await new Promise((r) => setTimeout(r, 500))
+		await awaitIndexed(3)
 
 		const results = await index.query({
 			vector: [0.1, 0.2, 0.3],
@@ -105,7 +104,7 @@ describe("@upstash/vector SDK compatibility", () => {
 	test("namespace isolation", async () => {
 		const ns = index.namespace("test-ns")
 		await ns.upsert({ id: "ns-1", vector: [1, 0, 0] })
-		await new Promise((r) => setTimeout(r, 500))
+		await awaitIndexed(1, "test-ns")
 
 		// Query in namespace
 		const nsResults = await ns.query({ vector: [1, 0, 0], topK: 10 })
