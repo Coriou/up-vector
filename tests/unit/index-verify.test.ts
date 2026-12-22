@@ -1,14 +1,17 @@
 import { describe, expect, mock, test } from "bun:test"
+import { HTTPException } from "hono/http-exception"
 import { config } from "../../src/config"
 import { ValidationError } from "../../src/errors"
 
 type SendFn = (command: string, args: string[]) => Promise<unknown>
 let send: SendFn
+let connected = true
 
 // createIndexInternal reaches Redis through ../redis's getClient(); stub it so
 // the "Index already exists" verification path can be driven deterministically.
 mock.module("../../src/redis", () => ({
 	getClient: () => ({
+		connected,
 		send,
 	}),
 	// Mirror the real module's remaining exports: Bun 1.4 validates statically
@@ -102,6 +105,29 @@ test("cold dimension lookup accepts Redis metric aliases", async () => {
 	} finally {
 		config.metric = original
 	}
+})
+
+test("a cold write during an outage cannot rely on a previously cached index", async () => {
+	const ns = "offline-index"
+	send = async () => "OK"
+	await ensureIndex(ns, 3)
+	try {
+		connected = false
+		existingIndex(resp3Info(4))
+		await expect(ensureIndex(ns, 3)).rejects.toThrow(/Dimension mismatch/)
+		await expect(loadDimension(ns)).resolves.toBe(4)
+	} finally {
+		connected = true
+	}
+})
+
+test.each([503, 504] as const)("index verification preserves request error %i", async (status) => {
+	const error = new HTTPException(status)
+	send = async (command) => {
+		if (command === "FT.CREATE") throw new Error("Index already exists")
+		throw error
+	}
+	await expect(ensureIndex(`verify-${status}`, 3)).rejects.toBe(error)
 })
 
 test("old in-flight creation cannot overwrite a new Redis generation's cache", async () => {
