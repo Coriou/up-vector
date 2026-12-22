@@ -72,8 +72,8 @@ for backend versions, migration rehearsal, checks and limitations. The
 
 - Merge after CI green. `@upstash/vector` PRs always get individual review —
   the SDK is our compatibility contract, never batch it with tooling bumps.
-- `typescript` major updates are deliberately ignored in config (7.x hold)
-  until a dedicated migration pass.
+- `typescript` majors get their own review: read the release notes and check
+  that `bun run typecheck` still rejects a deliberate error.
 - Keep Redis on the 8.2 extended-support line. Update the image in `test.yml`
   alongside `docker-compose.redis8.yml` for each patch.
 
