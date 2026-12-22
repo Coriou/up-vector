@@ -27,7 +27,7 @@ for backend versions, migration rehearsal, checks and limitations. The
 
 | Mechanism | When | Watches | Failure signal |
 |---|---|---|---|
-| `test.yml` | push / PR touching code | our code vs pinned Bun 1.4.5 + Redis Stack `7.4.0-v8` | red CI on the PR |
+| `test.yml` | every PR and code pushes to main | Bun 1.4.5 with Redis Stack `7.4.0-v8` and Redis `8.2.13` | red CI on the PR |
 | `compat.yml` | Mon 09:00 UTC | `@upstash/vector@latest` against us | issue labeled `sdk-compat` |
 | `maintenance.yml` | Mon 09:30 UTC | npm advisory DB, `bun@latest`, `redis:8.2`, Docker artifact | issues labeled `security` / `maintenance` |
 | `dependabot.yml` | weekly | bun deps, GitHub Actions pins, Dockerfile base image, compose Redis pin | PRs labeled `dependencies` |
@@ -74,6 +74,8 @@ for backend versions, migration rehearsal, checks and limitations. The
   the SDK is our compatibility contract, never batch it with tooling bumps.
 - `typescript` major updates are deliberately ignored in config (7.x hold)
   until a dedicated migration pass.
+- Keep Redis on the 8.2 extended-support line. Update the image in `test.yml`
+  alongside `docker-compose.redis8.yml` for each patch.
 
 ## Release gate
 

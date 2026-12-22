@@ -43,11 +43,15 @@ updates:
     labels:
       - "dependencies"
 
-  # redis/redis-stack-server pin in docker-compose.yml
+  # Redis Stack baseline and the opt-in Redis 8.2 backend
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # Keep receiving patches on the 8.2 extended-support line.
+      - dependency-name: "redis"
+        versions: [">= 8.3.0"]
     commit-message:
       prefix: "deps:"
     labels:
