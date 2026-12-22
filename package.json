@@ -1,7 +1,7 @@
 {
 	"name": "up-vector",
 	"version": "0.1.0",
-	"description": "Self-hosted Upstash Vector-compatible HTTP proxy backed by Redis Stack",
+	"description": "Self-hosted Upstash Vector-compatible HTTP proxy backed by Redis",
 	"type": "module",
 	"scripts": {
 		"dev": "bun run --watch src/index.ts",

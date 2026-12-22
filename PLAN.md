@@ -1,5 +1,8 @@
 # up-vector — Implementation Plan
 
+> The original plan, kept as history. Versions, limits, code and CI samples below may be out of date.
+> See [README.md](README.md) for how up-vector works today.
+
 A self-hosted, Upstash Vector-compatible HTTP proxy backed by Redis Stack. Drop-in replacement for implemented dense-vector `@upstash/vector` surfaces, plus dense raw-text RAG endpoints when a server-side embedding provider is configured.
 
 Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, but for vectors).
@@ -360,7 +363,6 @@ up-vector/
 | `UPVECTOR_DIMENSION` | — | No | Fixed vector dimension (auto-detected from first upsert if omitted) |
 | `UPVECTOR_METRIC` | `COSINE` | No | Distance metric: `COSINE`, `EUCLIDEAN`, `DOT_PRODUCT` |
 | `UPVECTOR_LOG_LEVEL` | `info` | No | `debug`, `info`, `warn`, `error` |
-| `UPVECTOR_MAX_CONNECTIONS` | `10` | No | Redis connection pool size |
 
 ### Multi-token mode (future)
 

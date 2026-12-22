@@ -220,7 +220,7 @@ export async function syncIndexes(): Promise<void> {
 		// RediSearch is required — refuse to start if the module isn't loaded so we
 		// don't run with cold dimension caches and silently corrupt indexes later.
 		if (isUnknownCommandError(msg)) {
-			throw new Error("RediSearch (FT.*) is not available. up-vector requires Redis Stack.")
+			throw new Error("RediSearch (FT.*) is not available. up-vector requires Redis 8 or Redis Stack.")
 		}
 		log.warn("FT._LIST failed during sync — proceeding with empty cache", { error: msg })
 		return

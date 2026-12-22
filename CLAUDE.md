@@ -1,13 +1,13 @@
 # up-vector
 
-Self-hosted, Upstash Vector-compatible HTTP proxy backed by Redis Stack.
+Self-hosted, Upstash Vector-compatible HTTP proxy backed by Redis with the Search module (Redis 8 or Redis Stack).
 Drop-in replacement for `@upstash/vector` — point the SDK at your own server instead of Upstash's cloud.
 
 Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, but for vectors).
 
 ## Tech Stack
 
-- **Runtime:** Bun 1.3+ (native TypeScript)
+- **Runtime:** Bun 1.5 (native TypeScript)
 - **HTTP:** Hono v5
 - **Redis client:** `Bun.redis` (native, zero-dep) — use `.send()` for raw `FT.*` commands
 - **Validation:** Zod v4
@@ -25,9 +25,9 @@ bun run dev              # Dev server with --watch
 bun run start            # Production start
 bun run build            # Bundle to dist/index.js
 ./scripts/test-all.sh    # Full isolated Redis-backed gate + build
-bun test                 # Tests only (requires a running server/Redis for integration)
+bun test                 # Tests only (integration and SDK tests need Redis and a running server)
 bun test tests/unit      # Unit tests only
-bun test tests/integration  # Integration tests (needs Redis Stack)
+bun test tests/integration  # Integration tests (needs Redis with Search)
 bun run lint             # Biome check
 bun run lint:fix         # Biome auto-fix
 bun run format           # Biome format
@@ -53,7 +53,7 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up  # Dev (watch 
 ## Architecture
 
 ```
-@upstash/vector SDK → HTTP REST → up-vector (Hono/Bun) → Redis protocol → Redis Stack (RediSearch)
+@upstash/vector SDK → HTTP REST → up-vector (Hono/Bun) → Redis protocol → Redis (Search module)
 ```
 
 ### Key patterns
@@ -70,10 +70,12 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml up  # Dev (watch 
 
 ```
 Key:    v:{namespace}:{id}          # Hash per vector
-Fields: vec (Float32 blob), metadata (JSON string), data (raw string), id (string)
+Fields: vec (Float32 blob), _vec (base64 copy), metadata (JSON string), data (raw string), id (string)
 
 Index:  idx:{namespace}             # RediSearch HNSW index per namespace
 Registry: _ns_registry              # Set of known namespace names
+          _embedding_ns_registry    # Set of namespaces written through /upsert-data
+          _upvector_renames         # Hash of interrupted renames, kept until they finish
 ```
 
 ## Project Structure
@@ -88,6 +90,13 @@ src/
   metrics.ts            # Prometheus counters + histograms
   shutdown.ts           # Shutdown state (avoids circular dep)
   types.ts              # Shared types (Vector, QueryResult, etc.)
+  errors.ts             # Typed validation and embedding errors
+  embedding.ts          # Embedding providers (openai, fake)
+  merge-patch.ts        # Metadata PATCH merge
+  namespace-gate.ts     # Makes writes wait for namespace reset/delete/rename
+  read-budget.ts        # 64 MiB projected read budget
+  redis-generation.ts   # Invalidates caches when the Redis client changes
+  request-context.ts    # Request deadline; makes commands wait for Redis until it
   middleware/
     auth.ts             # Bearer token validation
     error-handler.ts    # Global error -> Upstash error envelope
@@ -101,13 +110,13 @@ src/
     query.ts            # POST /query[/{ns}]
     unsupported.ts      # Explicit 501 for resumable query endpoints
     random.ts           # GET|POST /random[/{ns}]
-    fetch.ts            # POST /fetch[/{ns}]
+    fetch.ts            # GET|POST /fetch[/{ns}]
     delete.ts           # POST|DELETE /delete[/{ns}]
     update.ts           # POST /update[/{ns}]
     range.ts            # POST /range[/{ns}]
     reset.ts            # POST|DELETE /reset[/{ns}]
     info.ts             # GET|POST /info
-    namespaces.ts       # list-namespaces, delete-namespace
+    namespaces.ts       # list-namespaces, delete-namespace, rename-namespace
   translate/
     vectors.ts          # Float32 encode/decode
     scores.ts           # Distance metric normalization
@@ -117,10 +126,11 @@ src/
     tokenizer.ts        # Filter string -> tokens
     parser.ts           # Tokens -> AST (recursive descent)
     evaluator.ts        # AST x metadata -> boolean
+    index.ts            # Parses and applies a filter
     types.ts            # AST node types
 tests/
   unit/                 # Pure logic tests (filter, vectors, scores, keys)
-  integration/          # Against real Redis Stack
+  integration/          # Against a real Redis
   compatibility/        # Run @upstash/vector SDK test suite against up-vector
 ```
 
@@ -131,7 +141,7 @@ All prefixed `UPVECTOR_`:
 | Variable | Default | Required | Purpose |
 |----------|---------|----------|---------|
 | `UPVECTOR_TOKEN` | - | **Yes** | Bearer token for API auth |
-| `UPVECTOR_REDIS_URL` | `redis://localhost:6379` | No | Redis Stack connection |
+| `UPVECTOR_REDIS_URL` | `redis://localhost:6379` | No | Redis connection (Search module required) |
 | `UPVECTOR_PORT` | `8080` | No | HTTP listen port |
 | `UPVECTOR_HOST` | `0.0.0.0` | No | HTTP listen host |
 | `UPVECTOR_DIMENSION` | - | No | Fixed vector dim (auto-detected if omitted) |
@@ -139,7 +149,7 @@ All prefixed `UPVECTOR_`:
 | `UPVECTOR_LOG_LEVEL` | `info` | No | `debug`, `info`, `warn`, `error` |
 | `UPVECTOR_LOG_FORMAT` | `json` | No | `json` (structured) or `text` (human-readable) |
 | `UPVECTOR_SHUTDOWN_TIMEOUT` | `30000` | No | Max ms to wait for request drain on shutdown |
-| `UPVECTOR_REQUEST_TIMEOUT` | `30000` | No | Per-request timeout in ms (`0` = disabled) |
+| `UPVECTOR_REQUEST_TIMEOUT` | `30000` | No | Per-request timeout in ms, upload and waiting for Redis included (`0` = disabled) |
 | `UPVECTOR_REDIS_REINIT_AFTER_MS` | `15000` | No | Recreate a disconnected Redis client after this unhealthy interval (self-heal; `0` = disabled) |
 | `UPVECTOR_METRICS` | `false` | No | Enable Prometheus `/metrics` endpoint |
 | `UPVECTOR_METRICS_TOKEN` | - | No | Optional Bearer for `GET /metrics` when metrics enabled; when unset, `/metrics` is unauthenticated |
@@ -155,10 +165,10 @@ All prefixed `UPVECTOR_`:
 ## Implementation Status
 
 Phases 1-6 complete. Dense-vector CRUD + query + filtering + namespaces + production hardening + provider-backed `/upsert-data`/`/query-data`.
-500 tests passing (355 unit, 68 integration, 77 SDK compatibility), verified 2026-12-09 with Bun 1.4.5 and SDK 1.2.6. See the [maintenance report](docs/audits/2026-12-09-maintenance.md). Deep audits run per `docs/workflows/deep-audit.md`; open findings tracked under the `deep-audit` issue label.
+Maintenance, audits and settled limits: [guide](docs/MAINTENANCE.md) and [project annex](docs/MAINTENANCE-ANNEX.md).
 Latest adversarial review: [`docs/audits/2026-10-28-astra-audit.md`](docs/audits/2026-10-28-astra-audit.md). Reads have a conservative 64 MiB projection budget; request deadlines prevent later Redis dispatch but cannot roll back issued commands. PATCH uses bounded compare-and-write retries (409 on contention).
 Production hardening includes structured JSON logging, graceful shutdown, health probes, request timeouts, Prometheus metrics (optional scrape token), body limits, binary vector round-trip protection, Redis client self-heal, and process-level error handlers.
-See `PLAN.md` for the full architecture and phase breakdown.
+`PLAN.md` is the original plan, kept as history.
 
 ## Bun.redis Gotchas
 
@@ -171,7 +181,8 @@ See `PLAN.md` for the full architecture and phase breakdown.
 
 - [Upstash Vector REST API](https://upstash.com/docs/vector/api/endpoints) — the API we're replicating
 - [@upstash/vector SDK](https://github.com/upstash/vector-js) — client SDK, also our compatibility test target
-- [Maintenance Runbook](docs/RUNBOOK.md) — recurring automation (canaries, security audit, Dependabot), triage playbook, release gate, deep-audit procedure
+- [Maintenance](docs/MAINTENANCE.md) and [annex](docs/MAINTENANCE-ANNEX.md) — triage, audits, checks, publication
+- [Runbook](docs/RUNBOOK.md) — moving and updating the Redis data
 - [RediSearch vector search](https://redis.io/docs/latest/develop/interact/search-and-query/query/vector-search/)
 - [RediSearch FT.CREATE](https://redis.io/docs/latest/commands/ft.create/) / [FT.SEARCH](https://redis.io/docs/latest/commands/ft.search/)
 - [up-redis](https://github.com/Coriou/up-redis) — sibling project (same pattern, but for standard Redis commands)

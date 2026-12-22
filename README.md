@@ -151,7 +151,7 @@ curl -X POST http://localhost:8080/query-data \
 
 ## API Compatibility
 
-Implements the dense-vector subset of the [Upstash Vector REST API](https://upstash.com/docs/vector/api/endpoints), plus dense `/upsert-data` and `/query-data` through a configurable embedding provider. Validated by 500 tests including 77 using the real `@upstash/vector` SDK.
+Implements the dense-vector subset of the [Upstash Vector REST API](https://upstash.com/docs/vector/api/endpoints), plus dense `/upsert-data` and `/query-data` through a configurable embedding provider. CI also tests it with the real `@upstash/vector` SDK.
 
 | Surface | Status | Notes |
 |----------|--------|-------|
@@ -201,15 +201,15 @@ All operators: `=`, `!=`, `<`, `<=`, `>`, `>=`, `GLOB`, `NOT GLOB`, `IN`, `NOT I
 **Large upserts need memory.** Until it is written, a batch takes roughly two to three times the size of its request body. Several 32 MiB batches at once can use hundreds of megabytes. If the process runs out of memory it is killed: requests in progress fail, vectors already stored in Redis stay there.
 - Send large batches one after another, or lower `UPVECTOR_MAX_BODY_SIZE`. With many clients, limit simultaneous requests in the reverse proxy.
 
-**Slow uploads are not timed out.** `UPVECTOR_REQUEST_TIMEOUT` does not cover the upload of a chunked request body. A client that has the token and sends very slowly can hold up to `UPVECTOR_MAX_BODY_SIZE` of memory per connection.
-- If you do not control every client, put a reverse proxy in front that receives the whole body before passing it on, and limits upload time and connections.
+**Upload time counts towards the request timeout.** If the request body has not fully arrived within `UPVECTOR_REQUEST_TIMEOUT`, up-vector returns `504`, writes nothing and closes the connection. Raise the timeout if clients send large batches over slow links.
+- Until then, a client that has the token can hold up to `UPVECTOR_MAX_BODY_SIZE` of memory per connection, and the number of connections is not limited. With the timeout set to `0`, it can do so indefinitely. If you do not control every client, put a reverse proxy in front that limits upload time and connections.
 
 ## When to Use This
 
 **Good fit if you:**
 - Want self-hosted vector search with zero vendor lock-in
 - Run RAG workloads with topK 5-20 and under 100K vectors
-- Already run Redis Stack (or want a single Docker Compose setup)
+- Already run Redis 8 or Redis Stack (or want a single Docker Compose setup)
 - Want the `@upstash/vector` SDK API without a cloud dependency
 
 **Use Upstash Cloud instead if you need:**
@@ -234,7 +234,7 @@ All environment variables are prefixed `UPVECTOR_`:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `UPVECTOR_TOKEN` | — | **Required.** Bearer token for API authentication |
-| `UPVECTOR_REDIS_URL` | `redis://localhost:6379` | Redis Stack connection URL |
+| `UPVECTOR_REDIS_URL` | `redis://localhost:6379` | Redis connection URL. The server needs the Search module (Redis 8 or Redis Stack) |
 | `UPVECTOR_PORT` | `8080` | HTTP listen port |
 | `UPVECTOR_HOST` | `0.0.0.0` | HTTP listen host |
 | `UPVECTOR_METRIC` | `COSINE` | Distance metric: `COSINE`, `EUCLIDEAN`, `DOT_PRODUCT` |
@@ -242,7 +242,7 @@ All environment variables are prefixed `UPVECTOR_`:
 | `UPVECTOR_LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `UPVECTOR_LOG_FORMAT` | `json` | Log format: `json` (structured) or `text` (human-readable) |
 | `UPVECTOR_SHUTDOWN_TIMEOUT` | `30000` | Max milliseconds to wait for request drain on shutdown |
-| `UPVECTOR_REQUEST_TIMEOUT` | `30000` | Per-request timeout in milliseconds (`0` = disabled, so a deletion scans the whole database however long it takes) |
+| `UPVECTOR_REQUEST_TIMEOUT` | `30000` | Per-request timeout in milliseconds, upload and waiting for Redis included (`0` = disabled, so a deletion scans the whole database however long it takes) |
 | `UPVECTOR_REDIS_REINIT_AFTER_MS` | `15000` | Recreate a disconnected Redis client after this unhealthy interval (`0` = disabled). Slow connected clients are left to recover |
 | `UPVECTOR_METRICS` | `false` | Enable Prometheus metrics at `GET /metrics` |
 | `UPVECTOR_METRICS_TOKEN` | — | Optional. When set (and metrics enabled), `GET /metrics` requires `Authorization: Bearer <token>`. When unset, `/metrics` is unauthenticated (Prometheus-friendly). Prefer network policy or this token if the port is public. |
@@ -264,7 +264,8 @@ Operational caveats for `/upsert-data` and `/query-data`:
 Read and mutation safety limits:
 
 - Query (including `/query-data` batches), fetch, and range reserve a **64 MiB projected read budget per request** before bulk field reads. Estimates use maximum legal metadata/data sizes, JSON escaping, and vector dimensions (the maximum dimension for fetch/range). This can reject small actual responses conservatively with HTTP 400. Reduce `topK`, page/ID/batch size, or include flags; fields are never silently truncated. The extra candidates read for a filter also use the budget, but are reduced to fit it.
-- A request deadline stops subsequent Redis commands, including late destructive continuations. Commands already dispatched or queued in Bun/Redis can still finish; HTTP 504 is **not rollback**. Body upload deadlines and overall concurrency limits still belong at the ingress proxy.
+- A request deadline stops subsequent Redis commands, including late destructive continuations. Commands already dispatched or queued in Bun/Redis can still finish; HTTP 504 is **not rollback**. Limit overall concurrency at the ingress proxy.
+- While up-vector is disconnected from Redis, for example during a restart, requests wait for the connection. If it returns before their deadline they carry on. Otherwise they get HTTP 504 and send nothing more to Redis. With the timeout disabled they wait until Redis is back. A command already sent when the connection drops fails with HTTP 500 and may have been applied.
 - Metadata PATCH preserves JSON arrays, objects, and numbers. Concurrent metadata changes retry an atomic compare-and-write up to eight times, then return HTTP 409 for the caller to retry. A rejected oversized merge writes none of the requested fields.
 - Index/dimension caches are invalidated on Redis client replacement and automatic reconnect. Manual `FLUSHALL` or index removal on an unchanged connection still requires a process restart.
 
@@ -318,10 +319,10 @@ Exposes `http_requests_total{method,status}`, `http_request_duration_seconds` hi
 ## Architecture
 
 ```
-@upstash/vector SDK ──HTTP REST──▶ up-vector (Hono/Bun) ──Redis protocol──▶ Redis Stack (RediSearch)
+@upstash/vector SDK ──HTTP REST──▶ up-vector (Hono/Bun) ──Redis protocol──▶ Redis (Search module)
 ```
 
-- **Runtime:** [Bun](https://bun.sh) — native TypeScript, fastest JS runtime
+- **Runtime:** [Bun](https://bun.sh) — native TypeScript
 - **HTTP:** [Hono](https://hono.dev) v5 — lightweight, fast
 - **Redis:** Bun.redis (native, zero-dep) — `send()` for raw `FT.*` RediSearch commands
 - **Validation:** [Zod](https://zod.dev) v4 — request body validation
@@ -329,7 +330,7 @@ Exposes `http_requests_total{method,status}`, `http_request_duration_seconds` hi
 
 Key design decisions: lazy index creation on first upsert, dimension auto-detection, namespace isolation via Redis key prefixes, app-level metadata filtering with over-fetch strategy, score normalization to Upstash's 0-1 range.
 
-See [PLAN.md](./PLAN.md) for full architecture details and project structure.
+[PLAN.md](./PLAN.md) is the original design, kept as history.
 
 ## Development
 
@@ -344,13 +345,13 @@ bun run typecheck        # TypeScript check
 
 ### Testing
 
-500 tests across three tiers:
+Three tiers:
 
-| Tier | Tests | Purpose |
-|------|-------|---------|
-| **Unit** | 355 | Filter parser, embedding providers, vector encode/decode, score normalization, key naming, middleware/config hardening, route validation |
-| **Integration** | 68 | End-to-end REST behavior against Redis Stack, including raw-text data endpoints |
-| **SDK Compatibility** | 77 | Real `@upstash/vector` SDK against up-vector |
+| Tier | Purpose |
+|------|---------|
+| **Unit** | Filter parser, embedding providers, vector encode/decode, score normalization, key naming, middleware/config hardening, route validation |
+| **Integration** | End-to-end REST behavior against a real Redis, including raw-text data endpoints |
+| **SDK Compatibility** | Real `@upstash/vector` SDK against up-vector |
 
 ```bash
 ./scripts/test-all.sh    # Run everything (starts Redis + server automatically)
@@ -360,18 +361,18 @@ The test script honors `UPVECTOR_REDIS_PORT` and `UPVECTOR_PORT`, and otherwise 
 
 The local gate uses an isolated Compose project and disposable Redis volume, probes readiness, and removes only its own resources. Run `docker build -t up-vector:smoke . && ./scripts/docker-smoke.sh` to verify the production artifact (health, auth, upsert, and indexed query assertions). CI runs this smoke test on code PRs and weekly.
 
-Maintenance verified on 2026-12-09 with Bun 1.4.5, SDK 1.2.6, Redis Stack 7.4.0-v8 and Redis 8.2.13. See the [December maintenance report](docs/audits/2026-12-09-maintenance.md) for the test matrix and outstanding risks. Explicit-ID fetch/delete requests are capped at 1000 IDs for resource safety; split larger requests into batches.
+CI runs the integration and SDK tests on Redis Stack 7.4, Redis 8.2 and Redis 8.12. Explicit-ID fetch/delete requests are capped at 1000 IDs for resource safety; split larger requests into batches.
 
 The compatibility tests are the ultimate validation — they use the actual `@upstash/vector` TypeScript SDK, exercising the exact HTTP paths and request formats that production apps use. A weekly CI job also tests against the latest SDK version to catch incompatibilities early.
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup and contribution guidelines.
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup and contribution guidelines, and [SECURITY.md](./SECURITY.md) to report a vulnerability.
 
 ## Deployment
 
 The GHCR publication workflow is manually dispatched after all release gates pass
 for the same main commit. It publishes `ghcr.io/coriou/up-vector:latest` and
 `sha-<full-commit-sha>` for **linux/amd64 only**. See the
-[publication runbook](docs/RUNBOOK.md#manual-ghcr-publication) for dispatch,
+[publication steps](docs/MAINTENANCE-ANNEX.md#manual-ghcr-publication) for dispatch,
 package visibility, and immutable digest deployment instructions.
 
 ### Docker Compose (standalone)
@@ -383,24 +384,24 @@ docker compose up -d     # Use the Redis selection and host access settings from
 
 ### With up-redis (side-by-side)
 
-Both services can share the same Redis Stack instance — up-redis handles standard Redis commands, up-vector handles vector search:
+Both services can share the same Redis instance — up-redis handles standard Redis commands, up-vector handles vector search:
 
 ```yaml
 services:
-  redis-stack:
+  redis:
     image: redis:8.12.2
 
   up-redis:
     image: ghcr.io/coriou/up-redis:latest
     environment:
       UPREDIS_TOKEN: ${UPREDIS_TOKEN}
-      UPREDIS_REDIS_URL: redis://redis-stack:6379
+      UPREDIS_REDIS_URL: redis://redis:6379
 
   up-vector:
     image: ghcr.io/coriou/up-vector:latest
     environment:
       UPVECTOR_TOKEN: ${UPVECTOR_TOKEN}
-      UPVECTOR_REDIS_URL: redis://redis-stack:6379
+      UPVECTOR_REDIS_URL: redis://redis:6379
 ```
 
 ## License
