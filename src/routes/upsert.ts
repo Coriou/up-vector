@@ -3,7 +3,13 @@ import { z } from "zod"
 import { ValidationError } from "../errors"
 import { getClient } from "../redis"
 import { ensureIndex, loadDimension } from "../translate/index"
-import { NS_REGISTRY, validateId, validateNamespace, vectorKey } from "../translate/keys"
+import {
+	assertWritable,
+	NS_REGISTRY,
+	validateId,
+	validateNamespace,
+	vectorKey,
+} from "../translate/keys"
 import { encodeVector, encodeVectorBase64, finiteNumber } from "../translate/vectors"
 
 // Numeric IDs that aren't finite would silently become "NaN" / "Infinity"
@@ -111,6 +117,7 @@ export async function upsertDenseVectors(ns: string, vectors: DenseVectorInput[]
 	// Validate against existing namespace dimension. loadDimension() consults the
 	// in-memory cache first and falls back to FT.INFO so we still catch mismatches
 	// after a server restart that didn't fully sync indexes.
+	await assertWritable(ns)
 	const existingDim = await loadDimension(ns)
 	if (existingDim !== undefined && existingDim !== dim) {
 		throw new ValidationError(`Dimension mismatch: namespace expects ${existingDim}, got ${dim}`)

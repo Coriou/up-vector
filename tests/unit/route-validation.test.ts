@@ -12,6 +12,7 @@ let scanImpl: (cursor: string) => Promise<[string, string[]]> = async () => {
 const delCalls: string[][] = []
 const fakeRedis = {
 	hgetall: async () => ({}),
+	hkeys: async () => [],
 	hget: async () => null,
 	exists: async () => 1,
 	hmget: async () => [null, null, null],

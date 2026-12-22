@@ -6,6 +6,7 @@ import type { FilterNode } from "../filter"
 import { compileFilter, evaluate } from "../filter"
 import { getClient } from "../redis"
 import {
+	assertWritable,
 	deleteKeysByPattern,
 	escapeGlobMeta,
 	MAX_SCAN_ITERATIONS,
@@ -47,6 +48,7 @@ const handleDelete = async (c: Context) => {
 	}
 	const ns = c.req.param("namespace") ?? ""
 	validateNamespace(ns)
+	await assertWritable(ns)
 	const redis = getClient()
 
 	// Delete by IDs

@@ -3,7 +3,17 @@ import { getClient } from "../redis"
 
 export const NS_REGISTRY = "_ns_registry"
 export const EMBEDDING_NS_REGISTRY = "_embedding_ns_registry"
+export const RENAMES = "_upvector_renames"
 export const MAX_SCAN_ITERATIONS = 10_000
+
+// Neither side can accept a new write safely while a rename is unfinished:
+// cleanup could erase it, a move could overwrite it, or it could reuse an id
+// already moved. Never expire the record on a timer.
+export async function assertWritable(ns: string): Promise<void> {
+	if (ns && (await getClient().hget(RENAMES, ns))) {
+		throw new ValidationError("Namespace has an unfinished rename. Retry the rename first.")
+	}
+}
 
 const MAX_NAMESPACE_LENGTH = 256
 const MAX_ID_LENGTH = 1024

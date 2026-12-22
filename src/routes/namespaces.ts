@@ -2,13 +2,15 @@ import { type Context, Hono } from "hono"
 import { z } from "zod"
 import { ValidationError } from "../errors"
 import { getClient } from "../redis"
-import { dropIndex, ensureIndex, loadDimension } from "../translate/index"
+import { dropIndex, ensureIndex, loadDimension, readIndexInfo } from "../translate/index"
 import {
+	assertWritable,
 	deleteKeysByPattern,
 	EMBEDDING_NS_REGISTRY,
 	MAX_SCAN_ITERATIONS,
 	NS_REGISTRY,
 	parseVectorKey,
+	RENAMES,
 	validateNamespace,
 	vectorKey,
 	vectorPrefix,
@@ -33,6 +35,7 @@ const handleDeleteNamespace = async (c: Context) => {
 		return c.json({ error: "Namespace is required", status: 400 }, 400)
 	}
 	validateNamespace(ns)
+	await assertWritable(ns)
 	const redis = getClient()
 
 	await dropIndex(ns)
@@ -69,49 +72,71 @@ namespaceRoutes.post("/rename-namespace", async (c) => {
 		return c.json({ result: { renamed: true } })
 	}
 
+	const renamed = await rename(parsed)
+	return c.json({ result: { renamed } })
+})
+
+type Rename = z.infer<typeof RenameNamespaceBody>
+type Pending = Rename & { dimension?: number; clearing: boolean }
+
+// One command reserves both names or advances both copies to the next phase.
+async function saveRename(record: Pending) {
+	const value = JSON.stringify(record)
+	await getClient().hset(RENAMES, record.namespace, value, record.newNamespace, value)
+}
+
+const MOVE = `
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  return redis.call('RENAME', KEYS[1], KEYS[2])
+end
+return 0`
+
+async function rename(request: Rename): Promise<boolean> {
+	const { namespace: from, newNamespace: to, deleteExisting } = request
 	const redis = getClient()
-	const sourceExists = await namespaceExists(parsed.namespace)
-	if (!sourceExists) {
-		return c.json({ result: { renamed: false } })
+	const [source, target] = await redis.hmget(RENAMES, from, to)
+	if (source !== target) return false
+	let record: Pending | undefined = source ? JSON.parse(source) : undefined
+	if (record) {
+		if (record.namespace !== from || record.newNamespace !== to) return false
+		if (record.clearing && !deleteExisting) return false
+	} else {
+		if (!(await namespaceExists(from))) return false
+		if (!deleteExisting && (await namespaceExists(to))) return false
 	}
 
-	const targetExists = await namespaceExists(parsed.newNamespace)
-	if (targetExists && !parsed.deleteExisting) {
-		return c.json({ result: { renamed: false } })
+	// Re-enumerate on every attempt. A lost reply can mean the move succeeded.
+	const sourceKeys = await scanKeys(`${vectorPrefix(from)}*`)
+	if (!record) {
+		const dimension = (await loadDimension(from)) ?? (await inferDimensionFromKeys(sourceKeys))
+		record = { ...request, dimension, clearing: deleteExisting }
+		await saveRename(record)
+	}
+	if (record.clearing) {
+		await dropIndex(to)
+		await deleteKeysByPattern(`${vectorPrefix(to)}*`)
+		await redis.srem(EMBEDDING_NS_REGISTRY, to)
+		// Once any move is possible, cleanup must never run again.
+		await saveRename({ ...record, clearing: false })
 	}
 
-	if (targetExists) {
-		await dropIndex(parsed.newNamespace)
-		await deleteKeysByPattern(`${vectorPrefix(parsed.newNamespace)}*`)
-		await redis.srem(NS_REGISTRY, parsed.newNamespace)
-		await redis.srem(EMBEDDING_NS_REGISTRY, parsed.newNamespace)
-	}
-
-	const sourceKeys = await scanKeys(`${vectorPrefix(parsed.namespace)}*`)
-	const sourceDimension =
-		(await loadDimension(parsed.namespace)) ?? (await inferDimensionFromKeys(sourceKeys))
-
-	await dropIndex(parsed.namespace)
-
+	await dropIndex(from)
 	for (const sourceKey of sourceKeys) {
 		const parsedKey = parseVectorKey(sourceKey)
 		if (!parsedKey) continue
-		await redis.rename(sourceKey, vectorKey(parsed.newNamespace, parsedKey.id))
+		await redis.send("EVAL", [MOVE, "2", sourceKey, vectorKey(to, parsedKey.id)])
 	}
 
-	await redis.srem(NS_REGISTRY, parsed.namespace)
-	await redis.sadd(NS_REGISTRY, parsed.newNamespace)
-	if (await redis.sismember(EMBEDDING_NS_REGISTRY, parsed.namespace)) {
-		await redis.srem(EMBEDDING_NS_REGISTRY, parsed.namespace)
-		await redis.sadd(EMBEDDING_NS_REGISTRY, parsed.newNamespace)
+	await redis.sadd(NS_REGISTRY, to)
+	if (await redis.sismember(EMBEDDING_NS_REGISTRY, from)) {
+		await redis.sadd(EMBEDDING_NS_REGISTRY, to)
+		await redis.srem(EMBEDDING_NS_REGISTRY, from)
 	}
-
-	if (sourceDimension !== undefined) {
-		await ensureIndex(parsed.newNamespace, sourceDimension)
-	}
-
-	return c.json({ result: { renamed: true } })
-})
+	if (record.dimension !== undefined) await ensureIndex(to, record.dimension)
+	await redis.srem(NS_REGISTRY, from)
+	await redis.hdel(RENAMES, from, to)
+	return true
+}
 
 async function namespaceExists(ns: string): Promise<boolean> {
 	const redis = getClient()
@@ -120,8 +145,8 @@ async function namespaceExists(ns: string): Promise<boolean> {
 	const keys = await scanKeys(`${vectorPrefix(ns)}*`, 1)
 	if (keys.length > 0) return true
 
-	const dimension = await loadDimension(ns)
-	return dimension !== undefined
+	// A configured dimension alone is not evidence that the source still exists.
+	return (await readIndexInfo(ns)) !== undefined
 }
 
 async function scanKeys(pattern: string, limit = Number.POSITIVE_INFINITY): Promise<string[]> {

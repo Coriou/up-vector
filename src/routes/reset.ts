@@ -3,9 +3,11 @@ import { log } from "../logger"
 import { getClient } from "../redis"
 import { dropIndex } from "../translate/index"
 import {
+	assertWritable,
 	deleteKeysByPattern,
 	EMBEDDING_NS_REGISTRY,
 	NS_REGISTRY,
+	RENAMES,
 	validateNamespace,
 	vectorPrefix,
 } from "../translate/keys"
@@ -25,6 +27,8 @@ const handleReset = async (c: Context) => {
 		// the namespace registry with any indexes that exist as `idx:*`, then
 		// delete only those namespaces' key prefixes.
 		const namespaces = await redis.smembers(NS_REGISTRY)
+		// During a rename, moved keys may not yet be listed or indexed.
+		const pending = await redis.hkeys(RENAMES)
 
 		let allIndexes: string[] = []
 		try {
@@ -36,7 +40,7 @@ const handleReset = async (c: Context) => {
 		const orphanNamespaces = allIndexes
 			.filter((idx) => idx.startsWith("idx:"))
 			.map((idx) => idx.slice(4))
-		const dropTargets = Array.from(new Set([...namespaces, ...orphanNamespaces]))
+		const dropTargets = Array.from(new Set([...namespaces, ...orphanNamespaces, ...pending]))
 		if (orphanNamespaces.length > 0) {
 			await redis.sadd(NS_REGISTRY, ...orphanNamespaces)
 		}
@@ -82,9 +86,10 @@ const handleReset = async (c: Context) => {
 		// does not delete them. The embedding-mode registry is cleared because
 		// up-vector lets a reset namespace be reused either through dense vectors
 		// or /upsert-data; /upsert-data re-marks the namespace when used again.
-		await redis.del(EMBEDDING_NS_REGISTRY)
+		await redis.del(EMBEDDING_NS_REGISTRY, RENAMES)
 	} else {
 		// Reset single namespace
+		await assertWritable(ns)
 		await dropIndex(ns)
 		await deleteKeysByPattern(`${vectorPrefix(ns)}*`)
 		// Keep the namespace registered if it was known before reset. Resetting an

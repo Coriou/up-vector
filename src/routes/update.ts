@@ -7,7 +7,13 @@ import { EmbeddingProviderError, ValidationError } from "../errors"
 import { mergePatch } from "../merge-patch"
 import { getClient } from "../redis"
 import { loadDimension } from "../translate/index"
-import { EMBEDDING_NS_REGISTRY, validateId, validateNamespace, vectorKey } from "../translate/keys"
+import {
+	assertWritable,
+	EMBEDDING_NS_REGISTRY,
+	validateId,
+	validateNamespace,
+	vectorKey,
+} from "../translate/keys"
 import { encodeVector, encodeVectorBase64, finiteNumber } from "../translate/vectors"
 import { MAX_DATA_LENGTH, MAX_METADATA_BYTES } from "./upsert"
 
@@ -80,6 +86,7 @@ updateRoutes.post("/update/:namespace?", async (c) => {
 	const ns = c.req.param("namespace") ?? ""
 	validateNamespace(ns)
 	validateId(parsed.id)
+	await assertWritable(ns)
 	const redis = getClient()
 	const key = vectorKey(ns, parsed.id)
 	const shouldEmbedData =

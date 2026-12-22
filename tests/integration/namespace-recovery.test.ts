@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, mock, test } from "bun:test"
 import { config } from "../../src/config"
-import { HEADERS } from "./setup"
+import { HEADERS, resetAll } from "./setup"
 
 // Interpose only at the Redis command boundary. Keep the real client, request
 // deadline guard, cache, HTTP handlers and datastore on both sides of each stop.
@@ -32,11 +32,14 @@ const c = "resume-other"
 const vector = [1, 0, 0]
 const ids = ["one", "two:2", "three"]
 const originalTimeout = config.requestTimeout
+const originalDimension = config.dimension
 
 beforeAll(real.initRedis)
 afterEach(async () => {
 	intercept = undefined
 	config.requestTimeout = originalTimeout
+	config.dimension = originalDimension
+	await real.getClient().hdel("_upvector_renames", a, b, c)
 	for (const ns of [a, b, c]) await post(`/delete-namespace/${ns}`)
 })
 afterAll(async () => {
@@ -113,7 +116,7 @@ for (const [count, replace] of [
 	[3, true],
 	[1, false],
 ] as const) {
-	test(`retry after ${count} moves, deleteExisting=${replace}, with cold caches`, async () => {
+	test(`retry with ${count} moved, deleteExisting=${replace}, with cold caches`, async () => {
 		await seed()
 		if (replace) await seed(b, ["obsolete"])
 		await interrupt(count, replace)
@@ -135,7 +138,10 @@ test("retry finishes clearing an old target before moving any source key", async
 	}
 	expect((await rename()).status).toBe(500)
 	intercept = undefined
+	expect((await post(`/upsert/${b}`, { id: "new", vector })).status).toBe(400)
+	expect(await (await rename(false)).json()).toEqual({ result: { renamed: false } })
 	await resume()
+	expect(await result(`/fetch/${b}`, { ids: ["obsolete", "old"] })).toEqual([null, null])
 })
 
 test("a key deleted between enumeration and its move does not split a rename", async () => {
@@ -170,6 +176,8 @@ test("pending moves protect both names against new writes and conflicting rename
 		expect((await post(`/upsert/${ns}`, { id: "two:2", vector: [0, 1, 0] })).status).toBe(400)
 		expect((await post(`/update/${ns}`, { id: "one", data: "changed" })).status).toBe(400)
 		expect((await post(`/delete/${ns}`, { ids })).status).toBe(400)
+		expect((await post(`/reset/${ns}`)).status).toBe(400)
+		expect((await post(`/delete-namespace/${ns}`)).status).toBe(400)
 	}
 	for (const [from, to] of [
 		[a, c],
@@ -180,6 +188,48 @@ test("pending moves protect both names against new writes and conflicting rename
 	}
 	await resume()
 	await verify(c, ["other"])
+	await seed(a, ["new"])
+	await seed(b, ["new"])
+})
+
+test("a lost final reply with a configured dimension cannot trigger fresh cleanup", async () => {
+	config.dimension = 3
+	await seed()
+	intercept = async ({ name, run }) => {
+		const reply = await run()
+		if (name === "HDEL") throw new Error("lost final reply")
+		return reply
+	}
+	expect((await rename()).status).toBe(500)
+	intercept = undefined
+	expect(await (await rename()).json()).toEqual({ result: { renamed: false } })
+	await verify(b, ids)
+})
+
+test("retry preserves embedding mode even after the source mark is gone", async () => {
+	await result(`/upsert-data/${a}`, { id: "text", data: "example" })
+	intercept = async ({ name, args, run }) => {
+		const reply = await run()
+		if (name === "SREM" && args[0] === "_embedding_ns_registry" && args[1] === a)
+			throw new Error("lost registry reply")
+		return reply
+	}
+	expect((await rename()).status).toBe(500)
+	intercept = undefined
+	expect(await (await rename()).json()).toEqual({ result: { renamed: true } })
+	expect(await real.getClient().sismember("_embedding_ns_registry", b)).toBe(true)
+	expect(await real.getClient().sismember("_embedding_ns_registry", a)).toBe(false)
+})
+
+test("reset all clears even an unlisted, unindexed half and releases both names", async () => {
+	await resetAll()
+	await seed()
+	await interrupt(1)
+	await result("/reset?all=true")
+	for (const ns of [a, b]) {
+		expect(await result(`/fetch/${ns}`, { ids })).toEqual([null, null, null])
+		await result(`/upsert/${ns}`, { id: "new", vector: [0, 1] })
+	}
 })
 
 function hold(match: (cmd: Command) => boolean) {
