@@ -82,22 +82,29 @@ function redisStandIn() {
 	}
 }
 
-test.each([0, 20])("reconnect with watchdog threshold %i ms", async (threshold) => {
+/** Cut Redis, start the watchdog, then drive requests through the real guard and deadline. */
+async function duringCut(
+	threshold: number,
+	requestTimeout: number,
+	run: (cut: {
+		redis: ReturnType<typeof redisStandIn>
+		handlers: Promise<unknown>[]
+		post: (key: string) => Promise<{ status: number; at: number }>
+	}) => Promise<void>,
+) {
 	const saved = { ...config }
 	const redis = redisStandIn()
 	let watchdog: Timer | undefined
 	try {
 		config.redisUrl = await redis.listen()
-		config.requestTimeout = 100
+		config.requestTimeout = requestTimeout
 		config.redisReinitAfterMs = threshold
 		await initRedis()
 		await redis.drop()
-		const original = getClient()
-		expect(original.connected).toBe(false)
+		expect(getClient().connected).toBe(false)
 		watchdog = startRedisWatchdog()
 
-		// Compare the native queue (outside request tracking) with the request path
-		// on the same connection. Observe both handlers even if the HTTP race ends first.
+		// Observe every handler, even if the HTTP race ends first.
 		const handlers: Promise<unknown>[] = []
 		const app = new Hono()
 			.onError(errorHandler)
@@ -111,12 +118,29 @@ test.each([0, 20])("reconnect with watchdog threshold %i ms", async (threshold) 
 				await command
 				return c.text("OK")
 			})
-		async function post(key: string) {
-			const response = await app.request(`/${key}`, { method: "POST" })
-			return { status: response.status, at: Date.now() }
-		}
+		await run({
+			redis,
+			handlers,
+			async post(key) {
+				const response = await app.request(`/${key}`, { method: "POST" })
+				return { status: response.status, at: Date.now() }
+			},
+		})
+	} finally {
+		clearInterval(watchdog)
+		redis.recover()
+		Object.assign(config, saved)
+		await closeRedis()
+		redis.close()
+	}
+}
 
-		// Even if the watchdog closes the first client early, hold HELLO past expiry.
+test.each([0, 20])("nothing runs after the deadline, watchdog threshold %i ms", (threshold) =>
+	duringCut(threshold, 100, async ({ redis, handlers, post }) => {
+		const original = getClient()
+		// Compare the native queue (outside request tracking) with the request path
+		// on the same connection. Even if the watchdog closes the first client
+		// early, hold HELLO past expiry.
 		const [control, request] = await Promise.all([
 			post("control"),
 			post("request"),
@@ -131,13 +155,20 @@ test.each([0, 20])("reconnect with watchdog threshold %i ms", async (threshold) 
 		console.log(
 			JSON.stringify({ bun: Bun.version, threshold, control, request, writes: redis.writes }),
 		)
-		expect(request.status).toBe(503)
+		expect(request.status).toBe(504)
 		expect(redis.writes.filter((w) => w.key !== "control").map((w) => w.key)).toEqual(["fresh"])
-	} finally {
-		clearInterval(watchdog)
+	}),
+)
+
+test.each([0, 20])("a short cut goes unnoticed, watchdog threshold %i ms", (threshold) =>
+	duringCut(threshold, 5000, async ({ redis, post }) => {
+		const pending = post("short-cut")
+		await Bun.sleep(100)
+		// The request must also survive the watchdog replacing its client.
+		if (threshold) await redis.replacement
+		expect(redis.writes).toEqual([])
 		redis.recover()
-		Object.assign(config, saved)
-		await closeRedis()
-		redis.close()
-	}
-})
+		expect((await pending).status).toBe(200)
+		expect(redis.writes.map((w) => w.key)).toEqual(["short-cut"])
+	}),
+)
