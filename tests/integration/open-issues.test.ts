@@ -1,6 +1,8 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 import { config } from "../../src/config"
+import { getEmbeddingProvider, OpenAICompatibleEmbeddingProvider } from "../../src/embedding"
 import { closeRedis, getClient, initRedis } from "../../src/redis"
+import { requestContext } from "../../src/request-context"
 import { app } from "../../src/server"
 import { eventually } from "../wait"
 import { HEADERS, resetAll } from "./setup"
@@ -29,6 +31,31 @@ async function result<T = unknown>(path: string, body: unknown = {}) {
 	})
 	return ((await res.json()) as { result: T }).result
 }
+
+test("the provider gets no more calls once the request deadline passes", async () => {
+	let calls = 0
+	const provider = new OpenAICompatibleEmbeddingProvider({
+		apiKey: "test",
+		retries: 1,
+		retryBaseDelayMs: 0,
+		fetchFn: async () => {
+			calls++
+			const request = requestContext.getStore()
+			if (request) request.deadline = 0
+			return new Response(null, { status: 429 })
+		},
+	})
+	const embed = spyOn(getEmbeddingProvider(), "embedMany").mockImplementation((inputs) =>
+		provider.embedMany(inputs),
+	)
+	try {
+		const res = await post("/query-data", { data: "example" })
+		expect(calls).toBe(1)
+		expect(res.status).toBe(504)
+	} finally {
+		embed.mockRestore()
+	}
+})
 
 test("info reports the embedding dimension until a vector is stored", async () => {
 	type Info = { dimension: number; denseIndex: { dimension: number } }

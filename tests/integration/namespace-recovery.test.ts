@@ -38,7 +38,10 @@ const ids = ["one", "two:2", "three"]
 const originalTimeout = config.requestTimeout
 const originalDimension = config.dimension
 
-beforeAll(real.initRedis)
+beforeAll(async () => {
+	await resetAll()
+	await real.initRedis()
+})
 afterEach(async () => {
 	intercept = undefined
 	config.requestTimeout = originalTimeout
@@ -274,6 +277,55 @@ test("a lost final reply with a configured dimension cannot trigger fresh cleanu
 	intercept = undefined
 	expect(await (await rename()).json()).toEqual({ result: { renamed: false } })
 	await verify(b, ids)
+})
+
+test("a rename stops if Redis reconnects between scan pages and can then be resumed", async () => {
+	await seed()
+	await seed(b, ["old"])
+	let replaced = false
+	intercept = async ({ name, args, run }) => {
+		if (name !== "SCAN" || args[2] !== `v:${a}:*`) return run()
+		if (replaced) return ["0", []]
+		replaced = true
+		await real.closeRedis()
+		await real.initRedis()
+		return ["17", [`v:${a}:one`]]
+	}
+	const response = await rename()
+	intercept = undefined
+	expect(replaced).toBe(true)
+	expect(response.status).toBe(503)
+	await verify(a, ids)
+	await verify(b, ["old"])
+	await resume()
+})
+
+test("reset all needs a complete list of indexes before making changes", async () => {
+	await seed()
+	await real.getClient().srem("_ns_registry", a)
+	intercept = async ({ name, run }) => {
+		if (name === "FT._LIST") throw new Error("could not list indexes")
+		return run()
+	}
+	expect((await post("/reset?all=true")).status).toBe(500)
+	intercept = undefined
+	expect(await real.getClient().exists(`v:${a}:one`)).toBe(true)
+	await result("/reset?all=true")
+	expect(await real.getClient().exists(`v:${a}:one`)).toBe(false)
+})
+
+test("an embedded row keeps its mode even if the write reply is lost", async () => {
+	intercept = async ({ name, run }) => {
+		const reply = await run()
+		if (name === "EVAL") throw new Error("lost write reply")
+		return reply
+	}
+	expect((await post(`/upsert-data/${a}`, { id: "text", data: "example" })).status).toBe(500)
+	intercept = undefined
+	const redis = real.getClient()
+	expect(await redis.exists(`v:${a}:text`)).toBe(true)
+	expect(await redis.sismember("_ns_registry", a)).toBe(true)
+	expect(await redis.sismember("_embedding_ns_registry", a)).toBe(true)
 })
 
 test("retry preserves embedding mode even after the source mark is gone", async () => {
