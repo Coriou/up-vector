@@ -138,6 +138,19 @@ test("a cold lookup resolved in the same tick as a drop cannot suppress the next
 	expect(creates).toBe(1)
 })
 
+test("a drop spanning reconnect invalidates a lookup on the new connection", async () => {
+	const { advanceRedisGeneration } = await import("../../src/redis-generation")
+	const ns = "drop-reconnect"
+	const dropped = Promise.withResolvers<unknown>()
+	send = async (command) => (command === "FT.DROPINDEX" ? dropped.promise : resp3Info(3))
+	const drop = dropIndex(ns)
+	advanceRedisGeneration()
+	expect(await loadDimension(ns)).toBe(3)
+	dropped.resolve("OK")
+	await drop
+	expect(getDetectedDimension(ns)).toBeUndefined()
+})
+
 test("coalesced creator revalidates dimensions if reconnect clears its cache", async () => {
 	const { advanceRedisGeneration } = await import("../../src/redis-generation")
 	const gate = Promise.withResolvers<unknown>()

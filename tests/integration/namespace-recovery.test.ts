@@ -144,6 +144,30 @@ test("retry finishes clearing an old target before moving any source key", async
 	expect(await result(`/fetch/${b}`, { ids: ["obsolete", "old"] })).toEqual([null, null])
 })
 
+test("retry recovers a move whose Redis reply arrived after HTTP 504", async () => {
+	await seed()
+	const release = Promise.withResolvers<void>()
+	let moved = 0
+	intercept = async (cmd) => {
+		const reply = await cmd.run()
+		if (movingKey(cmd)) {
+			moved++
+			await release.promise
+		}
+		return reply
+	}
+	config.requestTimeout = 250
+	try {
+		expect((await rename()).status).toBe(504)
+		expect(moved).toBe(1)
+	} finally {
+		config.requestTimeout = originalTimeout
+		intercept = undefined
+		release.resolve()
+	}
+	await resume()
+})
+
 test("a key deleted between enumeration and its move does not split a rename", async () => {
 	await seed()
 	const missing = `v:${a}:one`

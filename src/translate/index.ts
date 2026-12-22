@@ -185,7 +185,6 @@ function isMissingIndexError(msg: string): boolean {
 }
 
 export async function dropIndex(ns: string): Promise<void> {
-	const generation = refreshCacheGeneration()
 	const idx = indexName(ns)
 	const redis = getClient()
 
@@ -197,12 +196,11 @@ export async function dropIndex(ns: string): Promise<void> {
 			throw err
 		}
 	} finally {
-		// Invalidate even on a lost reply. Redis may have dropped the index.
+		// A lost reply can still mean success. On reconnect a cold read may
+		// also have populated the new cache before the queued drop ran.
 		drops++
-		if (refreshCacheGeneration() === generation) {
-			knownIndexes.delete(idx)
-			dimensionMap.delete(ns)
-		}
+		knownIndexes.delete(idx)
+		dimensionMap.delete(ns)
 	}
 }
 
