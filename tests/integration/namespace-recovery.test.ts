@@ -269,6 +269,53 @@ function hold(match: (cmd: Command) => boolean) {
 	return { entered: entered.promise, release: release.resolve }
 }
 
+test("opposite renames and a late write finish in arrival order", async () => {
+	await seed()
+	await seed(b, ["other"])
+	const gate = hold((cmd) => !!movingKey(cmd))
+	const first = rename(true, a, b)
+	await gate.entered
+	const second = rename(true, b, a)
+	const write = post(`/upsert/${a}`, { id: "late", vector })
+	try {
+		await result("/list-namespaces")
+	} finally {
+		gate.release()
+	}
+	for (const response of await Promise.all([first, second])) {
+		expect(response.status).toBe(200)
+		expect(await response.json()).toEqual({ result: { renamed: true } })
+	}
+	expect((await write).status).toBe(200)
+	await verify(a, [...ids, "late"])
+	expect(await result("/list-namespaces")).not.toContain(b)
+})
+
+test("a command sent to a closed Redis client settles within two seconds", async () => {
+	const old = real.getClient()
+	await real.closeRedis()
+	let timer: Timer | undefined
+	try {
+		const command = Promise.resolve()
+			.then(() => old.get("resume-closed-client"))
+			.then(
+				() => "resolved",
+				() => "rejected",
+			)
+		const state = await Promise.race([
+			command,
+			new Promise<string>((resolve) => {
+				timer = setTimeout(() => resolve("pending"), 2000)
+			}),
+		])
+		console.info("Command on closed Redis client", state)
+		expect(state).not.toBe("pending")
+	} finally {
+		clearTimeout(timer)
+		await real.initRedis()
+	}
+})
+
 test("writes to both names wait for a live rename while other namespaces progress", async () => {
 	await seed()
 	const gate = hold((cmd) => !!movingKey(cmd))
