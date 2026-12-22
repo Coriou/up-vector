@@ -23,7 +23,7 @@ mock.module("../../src/redis", () => ({
 
 // Dynamic import (not static): the module under test must bind the redis stub
 // mock.module registered above — static hoisting would bind the real module.
-const { executeQuery } = await import("../../src/routes/query")
+const { candidateCounts, executeQuery } = await import("../../src/routes/query")
 
 const resp3Search = {
 	total_results: 1,
@@ -110,6 +110,27 @@ describe("FT.SEARCH field projection", () => {
 		const fields = returnBlock(searchArgs.at(-1) ?? [])
 		expect(fields).toEqual(["_score", "metadata", "_vec", "data"])
 	})
+})
+
+test("the filtering margin shrinks evenly to fit the read budget, never below topK", () => {
+	const query = (topK: number, filter?: string, includeData = false) => ({
+		vector: [1, 2, 3],
+		topK,
+		filter,
+		includeMetadata: false,
+		includeVectors: false,
+		includeData,
+	})
+	const filter = "genre = 'drama'"
+	expect(candidateCounts([query(5)])).toEqual([5])
+	expect(candidateCounts([query(162, filter)])).toEqual([486])
+	expect(candidateCounts([query(163, filter)])).toEqual([488])
+	expect(candidateCounts([query(488, filter)])).toEqual([488])
+	expect(candidateCounts([query(489, filter)])).toEqual([489])
+	expect(candidateCounts(Array(10).fill(query(20, filter)))).toEqual(Array(10).fill(48))
+	expect(candidateCounts([query(10, filter, true)])).toEqual([10])
+	// An unfiltered neighbour keeps its topK and leaves the rest for margins.
+	expect(candidateCounts([query(10, undefined, true), query(20, filter)])).toEqual([10, 51])
 })
 
 test("oversized projected query responses are rejected before FT.SEARCH", async () => {

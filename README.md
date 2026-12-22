@@ -156,16 +156,16 @@ Implements the dense-vector subset of the [Upstash Vector REST API](https://upst
 | Surface | Status | Notes |
 |----------|--------|-------|
 | Dense `POST /upsert[/{namespace}]` | Supported | Dense vectors, metadata, optional `data`; re-upsert replaces omitted metadata/data |
-| Dense `POST /query[/{namespace}]` | Supported | KNN + metadata filtering; batch query supported (up to 100 queries — also applies to `/query-data`) |
+| Dense `POST /query[/{namespace}]` | Supported | KNN + metadata filtering (see [known limits](#known-limits)); batch query supported (up to 100 queries — also applies to `/query-data`) |
 | `POST /upsert-data[/{namespace}]` | Supported | Dense only; requires `UPVECTOR_EMBEDDING_PROVIDER`; stores raw text as `data` |
 | `POST /query-data[/{namespace}]` | Supported | Dense only; requires `UPVECTOR_EMBEDDING_PROVIDER`; same result shape as `/query` |
 | `GET/POST /fetch[/{namespace}]` | Supported | IDs (up to 1000 per request) and prefix (first 1000 results); include metadata/vectors/data |
 | `DELETE/POST /delete[/{namespace}]` | Supported | IDs (up to 1000 per request), prefix, or filter |
 | `POST /update[/{namespace}]` | Supported | Dense vector, data, OVERWRITE and PATCH metadata |
-| `GET/POST /range[/{namespace}]` | Supported | Offset cursor pagination |
+| `GET/POST /range[/{namespace}]` | Supported | Offset cursor pagination; see [known limits](#known-limits) |
 | `GET/POST /random[/{namespace}]` | Supported | Returns one random dense vector or `null` |
 | `DELETE/POST /reset[/{namespace}]` | Supported | Single namespace or all namespaces; resets preserve namespace entries |
-| `GET/POST /info` | Supported | Reports `indexType: "DENSE"` and namespace counts |
+| `GET/POST /info` | Supported | Reports `indexType: "DENSE"` and namespace counts. While nothing is stored, `dimension` is the configured one (`UPVECTOR_DIMENSION`, or `UPVECTOR_EMBEDDING_DIMENSION` with a provider enabled), otherwise `0` |
 | Namespace list/delete/rename | Supported | Names can contain spaces, Unicode and `#`. Redis key isolation requires rejecting `:`, control characters and glob characters (`*`, `?`, `[`, `]`, `\`). |
 | Sparse indexes and sparse vectors | Unsupported | Requests with `sparseVector` are rejected; see [sparse/hybrid architecture](./docs/architecture/sparse-hybrid.md) |
 | Hybrid indexes and fusion/query modes | Unsupported | No dense+sparse fusion yet |
@@ -188,6 +188,22 @@ HAS FIELD premium
 
 All operators: `=`, `!=`, `<`, `<=`, `>`, `>=`, `GLOB`, `NOT GLOB`, `IN`, `NOT IN`, `CONTAINS`, `NOT CONTAINS`, `HAS FIELD`, `HAS NOT FIELD`, `AND`, `OR`, parentheses, dot notation, array indexing.
 
+### Known limits
+
+**A filtered query can return fewer than `topK` results.** up-vector reads the `3 × topK` nearest vectors, then applies your filter. Matches further away are not found, and nothing in the response says so. Expect short results when fewer than about one vector in three matches.
+- The margin shrinks when the request reaches the read budget below: from `topK` 163 (all queries of a batch added together), or from `topK` 4 with `includeData`. It is gone at `topK` 488, or 10 with `includeData`. Above that, the query returns `400`. `includeVectors` lowers these numbers.
+- Ask for a larger `topK` than you need and keep the first results. Leave `includeData` out and get the text with `/fetch`, 10 IDs at a time. If you always filter on the same field, give each value its own namespace.
+
+**`/range` gets slower as the namespace grows.** Every page lists and sorts all the IDs of the namespace, even with `limit: 10`. Plan for this from about 100,000 vectors: pages take longer and each request uses more memory.
+- The cursor is a position in that list. If vectors are added or deleted between two pages, some can be skipped or returned twice. Export while nothing writes, one export at a time.
+- When Redis holds more than about one million keys, other applications' included, `/range`, `/random`, `/fetch` by prefix and namespace renames can return `400`. Give up-vector its own Redis server.
+
+**Large upserts need memory.** Until it is written, a batch takes roughly two to three times the size of its request body. Several 32 MiB batches at once can use hundreds of megabytes. If the process runs out of memory it is killed: requests in progress fail, vectors already stored in Redis stay there.
+- Send large batches one after another, or lower `UPVECTOR_MAX_BODY_SIZE`. With many clients, limit simultaneous requests in the reverse proxy.
+
+**Slow uploads are not timed out.** `UPVECTOR_REQUEST_TIMEOUT` does not cover the upload of a chunked request body. A client that has the token and sends very slowly can hold up to `UPVECTOR_MAX_BODY_SIZE` of memory per connection.
+- If you do not control every client, put a reverse proxy in front that receives the whole body before passing it on, and limits upload time and connections.
+
 ## When to Use This
 
 **Good fit if you:**
@@ -209,7 +225,7 @@ All operators: `=`, `!=`, `<`, `<=`, `>`, `>=`, `GLOB`, `NOT GLOB`, `IN`, `NOT I
 | Metadata filtering | Server-side | App-level (over-fetch + filter) |
 | Embedding endpoints | Built-in hosted models | OpenAI-compatible provider or bring your own vectors |
 
-For RAG workloads with topK of 5-20 and <100K vectors, the differences are negligible.
+For RAG workloads with topK of 5-20 and <100K vectors, the differences are negligible, unless your filters match few vectors (see [known limits](#known-limits)).
 
 ## Configuration
 
@@ -247,7 +263,7 @@ Operational caveats for `/upsert-data` and `/query-data`:
 
 Read and mutation safety limits:
 
-- Query (including `/query-data` batches), fetch, and range reserve a **64 MiB projected read budget per request** before bulk field reads. Estimates use maximum legal metadata/data sizes, JSON escaping, and vector dimensions (the maximum dimension for fetch/range). This can reject small actual responses conservatively with HTTP 400. Reduce `topK`, page/ID/batch size, or include flags; fields are never silently truncated. Filtering candidates also consume the budget.
+- Query (including `/query-data` batches), fetch, and range reserve a **64 MiB projected read budget per request** before bulk field reads. Estimates use maximum legal metadata/data sizes, JSON escaping, and vector dimensions (the maximum dimension for fetch/range). This can reject small actual responses conservatively with HTTP 400. Reduce `topK`, page/ID/batch size, or include flags; fields are never silently truncated. The extra candidates read for a filter also use the budget, but are reduced to fit it.
 - A request deadline stops subsequent Redis commands, including late destructive continuations. Commands already dispatched or queued in Bun/Redis can still finish; HTTP 504 is **not rollback**. Body upload deadlines and overall concurrency limits still belong at the ingress proxy.
 - Metadata PATCH preserves JSON arrays, objects, and numbers. Concurrent metadata changes retry an atomic compare-and-write up to eight times, then return HTTP 409 for the caller to retry. A rejected oversized merge writes none of the requested fields.
 - Index/dimension caches are invalidated on Redis client replacement and automatic reconnect. Manual `FLUSHALL` or index removal on an unchanged connection still requires a process restart.

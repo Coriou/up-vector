@@ -113,25 +113,14 @@ export async function deleteKeysByPattern(pattern: string): Promise<number> {
 	// serialized as strings; converting to Number() risks precision loss above 2^53.
 	let cursor = "0"
 	let totalDeleted = 0
-	const seen = new Set<string>()
-	let iterations = 0
+	// No MAX_SCAN_ITERATIONS here: SCAN walks the whole Redis database, so other
+	// applications' keys would stop a deletion halfway, on every retry. Nothing
+	// accumulates in memory, and the request deadline still ends the loop.
 	do {
-		if (++iterations > MAX_SCAN_ITERATIONS) {
-			// Fail loudly like range.ts collectScanKeys: a truncated enumeration
-			// presented as success let /reset and /delete claim completion while
-			// matching keys survived. (deep audit 2026-09-06, F3)
-			throw new ValidationError(
-				`Keyspace exceeds the scanable key limit (${MAX_SCAN_ITERATIONS} SCAN iterations); deletion aborted`,
-			)
-		}
 		const result = await redis.scan(cursor, "MATCH", pattern, "COUNT", 100)
 		const [next, keys] = result as unknown as [string, string[]]
-		// SCAN can return duplicate keys across iterations — deduplicate
-		const unique = keys.filter((k) => !seen.has(k))
-		for (const k of unique) seen.add(k)
-		if (unique.length > 0) {
-			totalDeleted += await redis.del(...unique)
-		}
+		// SCAN can return a key twice; deleting it again counts for nothing.
+		if (keys.length > 0) totalDeleted += await redis.del(...keys)
 		cursor = next
 	} while (cursor !== "0")
 	return totalDeleted

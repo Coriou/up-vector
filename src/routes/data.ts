@@ -3,7 +3,7 @@ import { z } from "zod"
 import { getEmbeddingProvider } from "../embedding"
 import { EmbeddingProviderError } from "../errors"
 import { validateNamespace } from "../translate/keys"
-import { type DenseQuery, executeQuery } from "./query"
+import { type DenseQuery, executeQueries } from "./query"
 import { MAX_METADATA_BYTES, upsertDenseVectors } from "./upsert"
 
 const MAX_BATCH_SIZE = 1000
@@ -99,8 +99,9 @@ dataRoutes.post("/query-data/:namespace?", async (c) => {
 	const queries = isBatch ? parsed : [parsed]
 	const embeddings = await embedText(queries.map((query) => query.data))
 
-	const results = await Promise.all(
-		queries.map((query, index) => executeQuery(ns, toDenseQuery(query, embeddings[index]))),
+	const results = await executeQueries(
+		ns,
+		queries.map((query, index) => toDenseQuery(query, embeddings[index])),
 	)
 
 	if (isBatch && queries.length > 1) {
