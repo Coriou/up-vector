@@ -114,6 +114,10 @@ async function main(): Promise<void> {
 		process.exit(1)
 	})
 
+	startRedisWatchdog()
+}
+
+export function startRedisWatchdog() {
 	// Redis self-heal watchdog: Bun's client never recovers once its reconnect
 	// attempts are exhausted, leaving the proxy serving 5xx forever even after
 	// Redis returns. Recreate the client once Redis has been continuously
@@ -155,7 +159,7 @@ async function main(): Promise<void> {
 			}
 		}, intervalMs)
 		// Don't let the watchdog keep the event loop alive on its own.
-		watchdog.unref()
+		return watchdog.unref()
 	}
 }
 
