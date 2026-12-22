@@ -7,7 +7,7 @@ name: Maintenance
 # Failure model:
 #   - Vulnerabilities found      -> "Security: ..." issue (security-audit job)
 #   - Canary / smoke job failed  -> "Maintenance: scheduled run failures" issue (notify job)
-# Triage guidance for each signal: docs/RUNBOOK.md
+# Triage guidance for each signal: docs/MAINTENANCE.md
 
 on:
   schedule:
@@ -265,7 +265,7 @@ jobs:
           gh label create automated --color EDEDED --description "Opened by automation" 2>/dev/null || true
 
           # shellcheck disable=SC2016
-          BODY=$(printf 'Scheduled maintenance run failed.\n\n**Failed jobs:** %s\n\n**Workflow run:** %s\n\nTriage guidance: `docs/RUNBOOK.md`.\n' \
+          BODY=$(printf 'Scheduled maintenance run failed.\n\n**Failed jobs:** %s\n\n**Workflow run:** %s\n\nTriage guidance: `docs/MAINTENANCE.md`.\n' \
             "$FAILED" "$RUN_URL")
 
           EXISTING=$(gh issue list --state open --label maintenance --json number,title \

@@ -3,7 +3,7 @@
 ## Development Setup
 
 1. Install [Bun](https://bun.sh) 1.5.0 to match CI
-2. Set `UPVECTOR_TOKEN=test` in a local `.env` and start Redis Stack: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up redis -d`
+2. Set `UPVECTOR_TOKEN=test` in a local `.env` and start Redis: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up redis -d`
 3. `bun install`
 4. `UPVECTOR_TOKEN=test bun run dev`
 
@@ -23,7 +23,7 @@ Or run everything at once:
 ./scripts/test-all.sh
 ```
 
-The script needs Docker Compose and `lsof`. Set `UPVECTOR_TEST_REDIS8=1` to run against Redis 8.12. By default it starts Redis Stack and up-vector automatically. It honors `UPVECTOR_REDIS_PORT` and `UPVECTOR_PORT`; if they are unset, it chooses free local ports starting at `6379` and `8080`.
+The script needs Docker Compose and `lsof`. Set `UPVECTOR_TEST_REDIS8=1` to run against Redis 8.12. By default it starts Redis Stack 7.4 and up-vector. It honors `UPVECTOR_REDIS_PORT` and `UPVECTOR_PORT`; if they are unset, it chooses free local ports starting at `6379` and `8080`.
 
 ## SDK Compatibility Tests
 
@@ -50,7 +50,9 @@ Enforced by [Biome](https://biomejs.dev) — run `bun run lint:fix` before commi
 
 ## Reporting Issues
 
-Open a [GitHub issue](https://github.com/Coriou/up-vector/issues). Include:
+Report suspected vulnerabilities privately. See [SECURITY.md](SECURITY.md).
+
+For anything else open a [GitHub issue](https://github.com/Coriou/up-vector/issues). Include:
 
 - What you expected vs what happened
 - `@upstash/vector` SDK version (if applicable)
