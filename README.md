@@ -291,7 +291,7 @@ Exposes `http_requests_total{method,status}`, `http_request_duration_seconds` hi
 ```
 
 - **Runtime:** [Bun](https://bun.sh) — native TypeScript, fastest JS runtime
-- **HTTP:** [Hono](https://hono.dev) v4 — lightweight, fast
+- **HTTP:** [Hono](https://hono.dev) v5 — lightweight, fast
 - **Redis:** Bun.redis (native, zero-dep) — `send()` for raw `FT.*` RediSearch commands
 - **Validation:** [Zod](https://zod.dev) v4 — request body validation
 - **Lint/format:** [Biome](https://biomejs.dev) v2 — fast formatter and static checks

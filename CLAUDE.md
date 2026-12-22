@@ -8,7 +8,7 @@ Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, bu
 ## Tech Stack
 
 - **Runtime:** Bun 1.3+ (native TypeScript)
-- **HTTP:** Hono v4
+- **HTTP:** Hono v5
 - **Redis client:** `Bun.redis` (native, zero-dep) — use `.send()` for raw `FT.*` commands
 - **Validation:** Zod v4
 - **Linting/Format:** Biome v2

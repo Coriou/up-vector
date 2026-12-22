@@ -49,7 +49,7 @@ Sibling project to [up-redis](https://github.com/Coriou/up-redis) (same idea, bu
 | Layer | Choice | Version | Why |
 |-------|--------|---------|-----|
 | Runtime | Bun | 1.3+ | Native TS, fast runtime, built-in test runner |
-| HTTP | Hono | v4 | Lightweight, fast, great middleware, portable |
+| HTTP | Hono | v5 | Lightweight, fast, great middleware, portable |
 | Redis client | Bun.redis | built-in | Native Bun Redis client with `send()` for raw FT.* commands, zero deps |
 | Validation | Zod | v4 | Request body validation, type inference |
 | Linting/Format | Biome | v2 | Fast, modern, replaces ESLint+Prettier |

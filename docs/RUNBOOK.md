@@ -53,7 +53,7 @@ for backend versions, migration rehearsal, checks and limitations. The
    specific surface, document the analysis in the issue, decide mitigation.
 3. Reference point: hono advisories GHSA-8j4g-w8fx-2239, GHSA-f23p-vx2j-j53r,
    GHSA-79qm-7rj5-m7r9, GHSA-54fx-42gc-7vw4 were all resolved by 4.12.34;
-   we ship 4.13.24. The 2026-10-28 audit also resolves the six advisories
+   we ship 5.0.5. The 2026-10-28 audit also resolves the six advisories
    tracked by #44 (and earlier subsets #38/#30). The December update resolves the five Hono advisories in #52. Both PR Test and Maintenance now require a clean audit.
 
 ### `maintenance` issue (canary or smoke failed)
