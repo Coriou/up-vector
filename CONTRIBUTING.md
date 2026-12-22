@@ -2,7 +2,7 @@
 
 ## Development Setup
 
-1. Install [Bun](https://bun.sh) 1.4.5 to match CI
+1. Install [Bun](https://bun.sh) 1.5.0 to match CI
 2. Set `UPVECTOR_TOKEN=test` in a local `.env` and start Redis Stack: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up redis -d`
 3. `bun install`
 4. `UPVECTOR_TOKEN=test bun run dev`
